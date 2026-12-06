@@ -1,0 +1,357 @@
+# Ticket Booking System — Architecture & Database Design
+
+## 1. Entities, Table Naming & Fields
+
+### Global Conventions
+- **Table Naming Convention:** All PostgreSQL tables use **plural snake_case** (`users`, `cities`, `venues`, `screens`, `seats`, `movies`, `shows`, `show_pricing`, `show_seats`, `bookings`, `booking_seats`, `payments`, `tickets`). Using `users` and `shows` avoids collisions with PostgreSQL reserved keywords (`user`).
+- **Primary Key Strategy:**
+  - **Catalog & Inventory (`Long` / `BIGINT`):** `cities`, `venues`, `screens`, `seats`, `movies`, `shows`, `show_pricing`, `show_seats`, `booking_seats` use `Long` for compact foreign keys, fast B-tree joins, and clean URLs (`/api/movies/42`).
+  - **ID Generation & Batching (`GenerationType.SEQUENCE` vs `IDENTITY`):** Every scheduled show inserts 200–500 `show_seats` rows. Using `GenerationType.IDENTITY` disables JDBC batching in Hibernate because Hibernate must fetch each generated ID immediately upon insert. All `Long` entities—especially `show_seats`—use **`GenerationType.SEQUENCE` with `allocationSize = 50`** (`hibernate.jdbc.batch_size = 50`, `hibernate.order_inserts = true`), allowing Hibernate to insert 500 `show_seats` in ~10 round-trips instead of 500.
+    - Each database sequence **must** be created with a matching increment in the migration, e.g. `CREATE SEQUENCE show_seats_seq INCREMENT BY 50;`. If the DB increment and `allocationSize` disagree, Hibernate's in-memory ID blocks overlap and inserts fail with duplicate-key errors.
+  - **External / Publicly Referenced Entities (`UUID`):** `users`, `bookings`, `payments`, `tickets` use **`UUIDv7`** so public resource IDs cannot be enumerated. v7 is chosen over random v4 because it is time-ordered: new rows append to the right edge of the B-tree primary-key index instead of landing on random pages, avoiding page splits and index bloat as `bookings`/`payments` grow.
+- **Timezone-Safe Timestamps (`Instant` / `TIMESTAMPTZ`):** All timestamps (`start_time`, `end_time`, `created_at`, `updated_at`, `expires_at`, `issued_at`, `checked_in_at`) use `java.time.Instant` mapped to PostgreSQL `TIMESTAMPTZ`, and show overlap checks use `tstzrange`.
+- **Enum Persistence:** All Java enums are stored with `@Enumerated(EnumType.STRING)` (never `ORDINAL`) so reordering enum constants never corrupts existing database rows.
+
+---
+
+User (`@Table(name = "users")`)
+- id (UUID, Primary Key)
+- name (String, NOT NULL)
+- email (String, NOT NULL)
+- passwordHash (String, NOT NULL)
+- phone (String, UNIQUE, nullable — optional at registration; stored in E.164 format, e.g. `+919876543210`)
+- role (Enum: UserRole, NOT NULL)
+- createdAt (Instant / TIMESTAMPTZ, NOT NULL)
+- unique constraints: `CREATE UNIQUE INDEX idx_users_email_lower ON users (LOWER(email));` (case-insensitive email uniqueness)
+- check constraints: `CHECK (phone <> '')`. PostgreSQL `UNIQUE` allows any number of `NULL`s but treats `''` as a real value, so a second user sending an empty string would hit a unique violation. The service normalises blank or whitespace-only phone input to `NULL` (§3.7), and this check rejects any `''` that slips through.
+- relationships: one User → many Bookings
+
+City (`@Table(name = "cities")`)
+- id (Long, Primary Key)
+- name (String, NOT NULL — e.g., "Aurangabad")
+- state (String, NOT NULL — e.g., "Maharashtra", "Bihar")
+- unique constraints: `UNIQUE(name, state)` (allows same city name in different states)
+- relationships: one City → many Venues
+
+Venue (`@Table(name = "venues")`)
+- id (Long, Primary Key)
+- name (String, NOT NULL)
+- address (String, NOT NULL)
+- city_id (FK → `cities.id`, NOT NULL)
+- unique constraints: `UNIQUE(city_id, name)`
+- relationships: many Venues → one City, one Venue → many Screens
+
+Screen (`@Table(name = "screens")`)
+- id (Long, Primary Key)
+- name (String, NOT NULL — e.g., "Screen 1", "Audi 2")
+- cleaningBufferMinutes (Integer, NOT NULL, default `15` — turn-around time between shows for this screen; stored on `Screen` because large IMAX/recliner auditoriums take longer to clean than small screens)
+- venue_id (FK → `venues.id`, NOT NULL)
+- unique constraints: `UNIQUE(venue_id, name)`
+- check constraints: `CHECK (cleaning_buffer_minutes >= 0)`
+- relationships: many Screens → one Venue, one Screen → many Seats, one Screen → many Shows
+*(Note: `totalSeats` is not stored as a column to prevent drift from actual `seats` rows; derive via `COUNT(*)`.)*
+
+Seat (`@Table(name = "seats")`)
+- id (Long, Primary Key)
+- rowLabel (String, NOT NULL — e.g., "A", "C")
+- seatNumber (Integer, NOT NULL — e.g., 1, 7)
+- seatType (Enum: SeatType, NOT NULL)
+- screen_id (FK → `screens.id`, NOT NULL)
+- unique constraints: `UNIQUE(screen_id, row_label, seat_number)`
+- relationships: many Seats → one Screen, one Seat → many ShowSeats
+
+Movie (`@Table(name = "movies")`)
+- id (Long, Primary Key)
+- title (String, NOT NULL)
+- durationMinutes (Integer, NOT NULL)
+- language (String, NOT NULL)
+- genre (String, NOT NULL)
+- certificate (String, NOT NULL — e.g., "U", "UA", "A")
+- posterUrl (String)
+- releaseDate (LocalDate, NOT NULL)
+- unique constraints: `UNIQUE(title, language, release_date)`
+- check constraints: `CHECK (duration_minutes > 0)`
+- relationships: one Movie → many Shows
+
+Show (`@Table(name = "shows")`)
+- id (Long, Primary Key)
+- startTime (Instant / TIMESTAMPTZ, NOT NULL)
+- endTime (Instant / TIMESTAMPTZ, NOT NULL — calculated once at creation as `startTime + movie.durationMinutes + screen.cleaningBufferMinutes`)
+- movie_id (FK → `movies.id`, NOT NULL)
+- screen_id (FK → `screens.id`, NOT NULL)
+- check constraints: `CHECK (end_time > start_time)`
+- exclusion constraint: `EXCLUDE USING gist (screen_id WITH =, tstzrange(start_time, end_time, '[)') WITH &&)`
+- relationships: many Shows → one Movie, many Shows → one Screen, one Show → many ShowPricings, one Show → many ShowSeats, one Show → many Bookings
+
+ShowPricing (`@Table(name = "show_pricing")`)
+- id (Long, Primary Key)
+- seatType (Enum: SeatType, NOT NULL)
+- price (BigDecimal, NOT NULL)
+- show_id (FK → `shows.id`, NOT NULL)
+- unique constraints: `UNIQUE(show_id, seat_type)`
+- check constraints: `CHECK (price >= 0)`
+- relationships: many ShowPricings → one Show
+*(Why: `SeatType` is an enum and cannot hold rates. `ShowPricing` defines the per-show price for each seat tier—allowing morning shows to cost less than weekend evening shows—and serves as the source copied into `ShowSeat.price` when generating show inventory.)*
+
+ShowSeat (`@Table(name = "show_seats")`)
+- id (Long, Primary Key — `GenerationType.SEQUENCE`, `allocationSize = 50`)
+- status (Enum: ShowSeatStatus, NOT NULL)
+- price (BigDecimal, NOT NULL — snapshot copied from `ShowPricing.price` for `seat.seatType` when show is created)
+- *(No `@Version` column: seat holds use an atomic conditional `UPDATE ... WHERE status = 'AVAILABLE'` — see §3.2 — so per-row optimistic versioning adds nothing.)*
+- show_id (FK → `shows.id`, NOT NULL)
+- seat_id (FK → `seats.id`, NOT NULL)
+- booking_id (FK → `bookings.id`, nullable — non-null if and only if `status` is `HELD` or `BOOKED`)
+- unique constraints: `UNIQUE(show_id, seat_id)`
+- check constraints:
+  - `CHECK (price >= 0)`
+  - `CHECK ((status = 'AVAILABLE') = (booking_id IS NULL))` (enforces invariant: an `AVAILABLE` seat never points to a booking, and a `HELD`/`BOOKED` seat always points to one)
+- indexes: `CREATE INDEX idx_show_seats_show_status ON show_seats(show_id, status);`
+- relationships: many ShowSeats → one Show, many ShowSeats → one Seat, many ShowSeats → one Booking (nullable)
+
+Booking (`@Table(name = "bookings")`)
+- id (UUID, Primary Key)
+- status (Enum: BookingStatus, NOT NULL)
+- totalAmount (BigDecimal, NOT NULL)
+- createdAt (Instant / TIMESTAMPTZ, NOT NULL)
+- expiresAt (Instant / TIMESTAMPTZ, NOT NULL — set to `createdAt + 10 minutes` at hold creation and **never cleared**; drives the expiry job in §3.3 and stays as an audit record of when the hold lapsed, useful for support disputes about late payments)
+- version (Long, `@Version` — safety net for ordinary JPA entity updates. The critical status transitions in §3.3–§3.5 do **not** rely on it; they use compare-and-set `UPDATE ... WHERE status = '<expected>'` statements so the expiry job, payment webhook, and user cancellation can never both win.)
+- user_id (FK → `users.id`, NOT NULL)
+- show_id (FK → `shows.id`, NOT NULL)
+- check constraints:
+  - `CHECK (total_amount >= 0)`
+  - `CHECK (expires_at > created_at)`
+- indexes: `CREATE INDEX idx_bookings_pending_expires_at ON bookings(expires_at) WHERE status = 'PENDING';` (partial index keeps the expiry-job scan tiny; `status` is not repeated as a column because every indexed row is already `PENDING`)
+- relationships: many Bookings → one User, many Bookings → one Show, one Booking → many BookingSeats, one Booking → many ShowSeats (active holds/bookings only), one Booking → many Payments, one Booking → one Ticket (nullable until `CONFIRMED`)
+
+BookingSeat (`@Table(name = "booking_seats")`)
+- id (Long, Primary Key — `GenerationType.SEQUENCE`, `allocationSize = 50`)
+- pricePaid (BigDecimal, NOT NULL — snapshot of `ShowSeat.price` at hold creation)
+- booking_id (FK → `bookings.id`, NOT NULL)
+- seat_id (FK → `seats.id`, NOT NULL)
+- unique constraints: `UNIQUE(booking_id, seat_id)`
+- check constraints: `CHECK (price_paid >= 0)`
+- relationships: many BookingSeats → one Booking, many BookingSeats → one Seat
+*(Why both `ShowSeat` and `BookingSeat`? `ShowSeat` is live mutable inventory whose `booking_id` is reset to `null` on expiry or cancellation so seats can be resold. `BookingSeat` is an immutable historical ledger preserving which seats were booked and at what price for receipts, refunds, and audits.)*
+
+Payment (`@Table(name = "payments")`)
+- id (UUID, Primary Key)
+- amount (BigDecimal, NOT NULL)
+- status (Enum: PaymentStatus, NOT NULL)
+- method (Enum: PaymentMethod, nullable until gateway confirms method)
+- gatewayOrderId (String, UNIQUE NOT NULL)
+- gatewayPaymentId (String, UNIQUE, nullable until webhook/callback)
+- createdAt (Instant / TIMESTAMPTZ, NOT NULL)
+- updatedAt (Instant / TIMESTAMPTZ, NOT NULL)
+- booking_id (FK → `bookings.id`, NOT NULL)
+- unique constraints:
+  - `CREATE UNIQUE INDEX idx_payments_one_success_per_booking ON payments(booking_id) WHERE status = 'SUCCESS';` (partial unique index prevents a booking from ever recording two successful payments)
+- check constraints: `CHECK (amount > 0)`
+- relationships: many Payments → one Booking
+
+Ticket (`@Table(name = "tickets")`)
+- id (UUID, Primary Key)
+- uniqueCode (String, UNIQUE NOT NULL — 256-bit cryptographically random URL-safe token from `SecureRandom`, Base64URL-encoded; never sequential. Validated at the gate by DB lookup. An HMAC-signed payload was rejected for now because it only pays off for offline scanning, which is out of scope.)
+- status (Enum: TicketStatus, NOT NULL)
+- issuedAt (Instant / TIMESTAMPTZ, NOT NULL)
+- checkedInAt (Instant / TIMESTAMPTZ, nullable — set upon venue entry scan)
+- booking_id (FK → `bookings.id`, UNIQUE NOT NULL)
+- relationships: one Ticket → one Booking
+
+---
+
+## 2. Enums (Fixed Values)
+
+All enums are mapped with `@Enumerated(EnumType.STRING)`.
+
+- **UserRole:** `CUSTOMER`, `STAFF`, `ADMIN`
+- **SeatType:** `SILVER`, `GOLD`, `RECLINER`
+- **ShowSeatStatus** (*"Is this seat free or occupied?"*): `AVAILABLE`, `HELD`, `BOOKED`
+- **BookingStatus** (*"Do I hold/own these seats?"*): `PENDING`, `CONFIRMED`, `EXPIRED`, `CANCELLED`
+- **PaymentStatus** (*"Where is the money?"*): `INITIATED`, `SUCCESS`, `FAILED`, `REFUND_PENDING`, `REFUNDED`
+- **PaymentMethod:** `UPI`, `CARD`, `NET_BANKING`, `WALLET`
+- **TicketStatus** (*"Is this pass valid at the gate?"*): `ACTIVE`, `USED`, `VOID`
+
+---
+
+## 3. Core Design Decisions & Concurrency Guarantees
+
+### 3.1 Preventing Overlapping Shows on the Same Screen (Single Buffer Source)
+- `Show.endTime` already includes `screen.cleaningBufferMinutes` (`startTime + movie.durationMinutes + screen.cleaningBufferMinutes`). The overlap check compares `[newStart, newEnd)` directly against existing shows without adding a second buffer.
+- Enforced at the database level via a PostgreSQL exclusion constraint (requires `CREATE EXTENSION IF NOT EXISTS btree_gist;`):
+  ```sql
+  CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+  ALTER TABLE shows
+  ADD CONSTRAINT no_overlapping_shows_per_screen
+  EXCLUDE USING gist (
+      screen_id WITH =,
+      tstzrange(start_time, end_time, '[)') WITH &&
+  );
+  ```
+- The application catches the resulting `exclusion_violation` (SQLState `23P01`) and returns `409 Conflict` to the admin. An application-side pre-check is fine for a friendly error message, but the constraint is the guarantee: two admins scheduling at the same moment cannot both pass.
+
+### 3.2 Seat Holds — Atomic Conditional UPDATE (Chosen Locking Strategy)
+**Goal:** two users selecting overlapping seats for the same show must never both get them, and a multi-seat hold must be all-or-nothing.
+
+**Flow** — one transaction, `POST /api/shows/{showId}/holds` with a list of `show_seats.id`:
+1. Validate: show exists and `start_time > now()`; 1–10 seats requested; no duplicate IDs.
+2. `INSERT` a `bookings` row: `status = 'PENDING'`, `expires_at = now() + interval '10 minutes'`, `total_amount = 0` (filled in at step 5).
+3. Claim the seats in one statement:
+   ```sql
+   UPDATE show_seats
+   SET    status = 'HELD', booking_id = :bookingId
+   WHERE  show_id = :showId
+     AND  id = ANY(:showSeatIds)
+     AND  status = 'AVAILABLE'
+   RETURNING id, seat_id, price;
+   ```
+4. If the number of returned rows ≠ number requested → throw → the whole transaction rolls back (including the booking insert) → `409 Conflict` ("one or more seats were just taken"). The client refreshes the seat map.
+5. Insert one `booking_seats` row per returned seat (`price_paid = price`), set `bookings.total_amount = SUM(price)`, commit, return the booking ID and `expires_at`.
+
+**Why this is race-safe:** `UPDATE` takes a row lock on each matched row. If transaction B targets a seat that A has already updated, B waits. When A commits, PostgreSQL (under the default `READ COMMITTED`) re-evaluates B's `WHERE` against the new row version, sees `status = 'HELD'`, skips the row, and B's returned count comes up short → B rolls back. No seat can be held twice and no partial hold survives.
+
+**Deadlocks:** two holds on overlapping seat sets can, rarely, lock rows in different orders. PostgreSQL detects this and aborts one transaction (SQLState `40P01`); the application maps that to the same `409 Conflict`. Seat sets are small and transactions are short, so this is rare and harmless.
+
+**Alternatives considered and rejected:**
+| Option | Why rejected |
+|---|---|
+| Optimistic locking (`@Version` on `ShowSeat`) | Load N entities, modify, flush; any conflict throws `OptimisticLockException` after the work is done. Multi-seat holds need awkward retry loops, and it costs N+1 round-trips instead of one. |
+| Pessimistic `SELECT ... FOR UPDATE` then update | Correct, but two round-trips and needs a fixed lock order (`ORDER BY id`) to avoid deadlocks. The conditional `UPDATE` gives the same guarantee in one statement. |
+| Distributed lock (Redis) | Extra infrastructure and a second source of truth; the database already provides the guarantee. |
+
+### 3.3 Hold Expiry Job
+A Spring `@Scheduled(fixedDelay = 30s)` job releases holds whose 10 minutes have passed:
+```sql
+-- 1. Claim a batch (safe to run on several app instances at once)
+SELECT id FROM bookings
+WHERE  status = 'PENDING' AND expires_at < now()
+ORDER  BY expires_at
+LIMIT  200
+FOR UPDATE SKIP LOCKED;
+
+-- 2. For each claimed booking, in the same transaction:
+UPDATE bookings   SET status = 'EXPIRED'
+WHERE  id = :id AND status = 'PENDING';
+
+UPDATE show_seats SET status = 'AVAILABLE', booking_id = NULL
+WHERE  booking_id = :id AND status = 'HELD';
+```
+- Uses the partial index `idx_bookings_pending_expires_at`, so the scan only touches pending rows.
+- `SKIP LOCKED` lets multiple instances share the work without blocking each other or double-processing.
+- Booking status and seat release happen in **one transaction**: a booking is never `EXPIRED` while its seats are still `HELD`.
+- `INITIATED` payments are left alone: if the gateway later reports success, §3.4 refunds it.
+- Up to ~30 s lag after `expires_at` is acceptable; the seat simply stays held a little longer.
+
+### 3.4 Payments & Idempotent Webhooks
+**Initiating payment** (`POST /api/bookings/{bookingId}/payments`): allowed only if the booking is `PENDING`, `expires_at > now()`, and belongs to the caller. Create a gateway order for `bookings.total_amount`, insert a `payments` row (`INITIATED`, `gateway_order_id`), and return the order details to the frontend. A user may retry (several `INITIATED` rows per booking is fine); the partial unique index still allows only one `SUCCESS`.
+
+**Webhook handling** (`POST /api/webhooks/payment`) — gateways retry and may deliver the same event more than once, so the handler must be idempotent:
+1. Verify the gateway signature, otherwise `401`.
+2. In one transaction, `SELECT ... FROM payments WHERE gateway_order_id = :orderId FOR UPDATE`. Unknown order → log and return `200`.
+3. Idempotency check, by event type:
+   - **Failure event:** act only if the payment is `INITIATED`. Otherwise (already `FAILED`, or already `SUCCESS` because the events arrived out of order) → return `200` and do nothing.
+   - **Success event:** act if the payment is `INITIATED` **or `FAILED`**. A `FAILED` payment can still succeed: UPI and net-banking often time out first, and then the bank settles and the gateway sends a late success for the same `gateway_order_id`. Ignoring that would keep the customer's money without confirming or refunding. If the payment is already `SUCCESS`, `REFUND_PENDING` or `REFUNDED` → duplicate delivery → return `200` and do nothing. The `UNIQUE(gateway_payment_id)` and the one-`SUCCESS`-per-booking partial unique index are the database backstop if this check is ever bypassed.
+4. Failure event → `payments.status = 'FAILED'`, return `200`. The booking stays `PENDING` until it expires or the user retries.
+5. Success event (payment was `INITIATED` or `FAILED`) → check that the reported amount equals `payments.amount` (mismatch → flag for manual review), store `gateway_payment_id` and `method`, then attempt the compare-and-set:
+   ```sql
+   UPDATE bookings SET status = 'CONFIRMED'
+   WHERE  id = :bookingId AND status = 'PENDING';
+   ```
+   - **1 row updated:** `show_seats` `HELD → BOOKED` for this booking; `payments.status = 'SUCCESS'`; insert a `tickets` row (`ACTIVE`, random `unique_code`). Commit.
+   - **0 rows updated** (booking already `EXPIRED`, `CANCELLED`, or `CONFIRMED` by an earlier payment): the money arrived but the seats are not ours → `payments.status = 'REFUND_PENDING'` and the refund worker picks it up. Commit.
+6. Return `200` so the gateway stops retrying.
+
+**Race with the expiry job:** if the job has locked the booking row, the webhook's `UPDATE` waits, then re-checks `status = 'PENDING'`, finds `EXPIRED`, updates 0 rows, and takes the refund path. If the webhook commits first, the job's `WHERE status = 'PENDING'` matches nothing. Exactly one wins.
+
+A payment that succeeds while the booking is still `PENDING` (even a few seconds past `expires_at`, before the job runs) is confirmed: the seats are still held for this booking, so honouring the payment is safe and better for the customer.
+
+**Refund worker:** a scheduled job picks up `REFUND_PENDING` payments and calls the gateway refund API, using `payments.id` as the gateway idempotency key so retries never refund twice. The gateway's refund webhook moves the payment to `REFUNDED`.
+
+### 3.5 User Cancellation
+- **`PENDING` booking** (user leaves checkout). In one transaction, using the same compare-and-set as the expiry job:
+  ```sql
+  UPDATE bookings SET status = 'CANCELLED'
+  WHERE  id = :id AND user_id = :userId AND status = 'PENDING';
+  -- 0 rows → 409 (already confirmed, expired or cancelled)
+
+  UPDATE show_seats SET status = 'AVAILABLE', booking_id = NULL
+  WHERE  booking_id = :id AND status = 'HELD';
+  ```
+  If the user clicks Cancel at the same moment a success webhook arrives, the two `UPDATE ... WHERE status = 'PENDING'` statements race on the same booking row and exactly one changes it. If the cancellation commits first, the webhook updates 0 rows and takes the `REFUND_PENDING` path in §3.4. If the webhook commits first, the cancellation updates 0 rows and returns `409`, because the booking is now `CONFIRMED`. The user can still cancel it under the confirmed-booking rule below.
+- **`CONFIRMED` booking**, allowed until a cutoff (e.g. 2 hours before `shows.start_time`). In one transaction:
+  1. `UPDATE bookings SET status = 'CANCELLED' WHERE id = :id AND status = 'CONFIRMED'` (0 rows → `409`).
+  2. `show_seats` `BOOKED → AVAILABLE`, `booking_id = NULL`. The seats can be sold again.
+  3. `tickets.status = 'VOID'`.
+  4. The `SUCCESS` payment → `REFUND_PENDING` (the refund worker in §3.4 takes over).
+- `booking_seats` rows are untouched: they keep the record of what was bought and at what price.
+
+### 3.6 Gate Check-In (QR Scan)
+Requires the `STAFF` or `ADMIN` role. One atomic statement, so the same QR cannot be used twice even if two gates scan it at once:
+```sql
+UPDATE tickets SET status = 'USED', checked_in_at = now()
+WHERE  unique_code = :code AND status = 'ACTIVE'
+RETURNING booking_id;
+```
+0 rows → look up the ticket to explain the rejection (`USED` with `checked_in_at`, `VOID`, or unknown code). The handler also rejects scans outside a window around the show (e.g. from 1 hour before `start_time` until `end_time`).
+
+### 3.7 Invariants Enforced in Application Code
+Some rules span tables or need business logic, so the database cannot enforce them alone. Services must check them, and integration tests should cover each one:
+- `show_seats.show_id` equals `bookings.show_id` for the booking it points to (guaranteed by the `WHERE show_id = :showId` in §3.2).
+- `booking_seats.seat_id` belongs to the screen of `bookings.show_id`.
+- At show creation, a `show_pricing` row exists for **every** `seat_type` present on that screen; otherwise reject the show. Show creation inserts the show, its pricing, and all its `show_seats` in **one transaction**.
+- `payments.amount` equals `bookings.total_amount` when the payment is created.
+- `tickets` are created only when a booking moves to `CONFIRMED` (§3.4).
+- Optional string fields (`users.phone`, `movies.poster_url`) are trimmed, and blank values are converted to `NULL` before saving. Emails are trimmed before saving; uniqueness is case-insensitive through `LOWER(email)`.
+- Every status change follows the allowed transitions:
+  - Booking: `PENDING → CONFIRMED | EXPIRED | CANCELLED`, `CONFIRMED → CANCELLED`
+  - ShowSeat: `AVAILABLE → HELD → BOOKED`, `HELD → AVAILABLE`, `BOOKED → AVAILABLE`
+  - Payment: `INITIATED → SUCCESS | FAILED | REFUND_PENDING`, `FAILED → SUCCESS | REFUND_PENDING` (late success webhook, §3.4), `SUCCESS → REFUND_PENDING → REFUNDED`
+  - Ticket: `ACTIVE → USED | VOID`
+
+---
+
+## 4. API Endpoint List
+
+Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their entity (`{showId}`, `{bookingId}`), and `409 Conflict` for every lost race in §3. The paths below are the same ones used in §3.2–§3.6.
+
+**Naming note:** a hold is created under the show (`POST /api/shows/{showId}/holds`) because the user picks seats for a show. The hold creates a `PENDING` booking, and every later action addresses that booking (`/api/bookings/{bookingId}/...`).
+
+### 4.1 Public (no auth)
+| Method | Path | Purpose | Ref |
+|---|---|---|---|
+| POST | `/api/auth/register` | Create a `CUSTOMER` account | — |
+| POST | `/api/auth/login` | Returns a JWT | — |
+| GET | `/api/cities` | List cities | — |
+| GET | `/api/cities/{cityId}/movies` | Movies with upcoming shows in a city | — |
+| GET | `/api/movies/{movieId}` | Movie details | — |
+| GET | `/api/movies/{movieId}/shows?cityId=&date=` | Shows for a movie, grouped by venue | — |
+| GET | `/api/shows/{showId}` | Show details (movie, screen, venue, times) | — |
+| GET | `/api/shows/{showId}/seats` | Seat map: `show_seats` with row, number, type, price, status | — |
+| POST | `/api/webhooks/payment` | Payment gateway callbacks (success, failure, refund). Authenticated by gateway signature, not JWT | §3.4 |
+
+### 4.2 Customer (`CUSTOMER` role, own resources only)
+| Method | Path | Purpose | Ref |
+|---|---|---|---|
+| GET | `/api/users/me` | Own profile | — |
+| POST | `/api/shows/{showId}/holds` | Hold seats and create a `PENDING` booking. Body: `{ "showSeatIds": [..] }` | §3.2 |
+| GET | `/api/bookings` | Own booking history | — |
+| GET | `/api/bookings/{bookingId}` | Booking details, seats, status, `expires_at` | — |
+| POST | `/api/bookings/{bookingId}/payments` | Create a gateway order for a `PENDING` booking | §3.4 |
+| POST | `/api/bookings/{bookingId}/cancel` | Cancel a `PENDING` or `CONFIRMED` booking | §3.5 |
+| GET | `/api/bookings/{bookingId}/ticket` | Ticket with QR payload (`unique_code`), only once `CONFIRMED` | §3.4 |
+
+### 4.3 Staff (`STAFF` or `ADMIN` role)
+| Method | Path | Purpose | Ref |
+|---|---|---|---|
+| POST | `/api/check-ins` | Scan a QR code. Body: `{ "code": "..." }`. Marks the ticket `USED` or returns the rejection reason | §3.6 |
+
+### 4.4 Admin (`ADMIN` role)
+| Method | Path | Purpose | Ref |
+|---|---|---|---|
+| POST / PUT | `/api/admin/cities`, `/api/admin/cities/{cityId}` | Manage cities | — |
+| POST / PUT | `/api/admin/venues`, `/api/admin/venues/{venueId}` | Manage venues | — |
+| POST / PUT | `/api/admin/screens`, `/api/admin/screens/{screenId}` | Manage screens (including `cleaning_buffer_minutes`) | — |
+| POST | `/api/admin/screens/{screenId}/seats` | Bulk-create a screen's seat layout | — |
+| POST / PUT | `/api/admin/movies`, `/api/admin/movies/{movieId}` | Manage movies | — |
+| POST | `/api/admin/shows` | Schedule a show with its `show_pricing`. Generates `show_seats` in one transaction; overlap → `409` | §3.1, §3.7 |
+| GET | `/api/admin/payments?status=REFUND_PENDING` | Monitor stuck refunds and amount mismatches | §3.4 |
