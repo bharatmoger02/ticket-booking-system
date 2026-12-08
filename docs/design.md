@@ -3,11 +3,13 @@
 ## 1. Entities, Table Naming & Fields
 
 ### Global Conventions
-- **Table Naming Convention:** All PostgreSQL tables use **plural snake_case** (`users`, `cities`, `venues`, `screens`, `seats`, `movies`, `shows`, `show_pricing`, `show_seats`, `bookings`, `booking_seats`, `payments`, `tickets`). Using `users` and `shows` avoids collisions with PostgreSQL reserved keywords (`user`).
+- **Table Naming Convention:** All PostgreSQL tables and columns use **snake_case**, and tables are named in the **plural** (`users`, `cities`, `venues`, `screens`, `seats`, `movies`, `shows`, `show_seats`, `bookings`, `booking_seats`, `payments`, `tickets`). The one deliberate exception is `show_pricing`, which names a show's price list as a whole. Using `users` avoids a collision with the PostgreSQL reserved keyword `user`.
+- **Schema Management:** The schema is owned by **Flyway** SQL migrations (`src/main/resources/db/migration`), and Hibernate runs with `spring.jpa.hibernate.ddl-auto=validate`. Hibernate's auto-DDL cannot create the extension, exclusion constraint, partial and functional indexes, `CHECK` constraints or `INCREMENT BY 50` sequences this design relies on. An applied migration is never edited; every change goes in a new versioned file.
 - **Primary Key Strategy:**
   - **Catalog & Inventory (`Long` / `BIGINT`):** `cities`, `venues`, `screens`, `seats`, `movies`, `shows`, `show_pricing`, `show_seats`, `booking_seats` use `Long` for compact foreign keys, fast B-tree joins, and clean URLs (`/api/movies/42`).
   - **ID Generation & Batching (`GenerationType.SEQUENCE` vs `IDENTITY`):** Every scheduled show inserts 200–500 `show_seats` rows. Using `GenerationType.IDENTITY` disables JDBC batching in Hibernate because Hibernate must fetch each generated ID immediately upon insert. All `Long` entities—especially `show_seats`—use **`GenerationType.SEQUENCE` with `allocationSize = 50`** (`hibernate.jdbc.batch_size = 50`, `hibernate.order_inserts = true`), allowing Hibernate to insert 500 `show_seats` in ~10 round-trips instead of 500.
     - Each database sequence **must** be created with a matching increment in the migration, e.g. `CREATE SEQUENCE show_seats_seq INCREMENT BY 50;`. If the DB increment and `allocationSize` disagree, Hibernate's in-memory ID blocks overlap and inserts fail with duplicate-key errors.
+    - Every `Long` entity declares an **explicit `@SequenceGenerator`** whose `sequenceName` matches the migration exactly (`<table>_seq`, e.g. `show_seats_seq`) and whose `allocationSize = 50`. Without it, Hibernate derives the sequence name from the entity name (e.g. `show_seat_seq`), which does not exist, and startup fails under `ddl-auto=validate`.
   - **External / Publicly Referenced Entities (`UUID`):** `users`, `bookings`, `payments`, `tickets` use **`UUIDv7`** so public resource IDs cannot be enumerated. v7 is chosen over random v4 because it is time-ordered: new rows append to the right edge of the B-tree primary-key index instead of landing on random pages, avoiding page splits and index bloat as `bookings`/`payments` grow.
 - **Timezone-Safe Timestamps (`Instant` / `TIMESTAMPTZ`):** All timestamps (`start_time`, `end_time`, `created_at`, `updated_at`, `expires_at`, `issued_at`, `checked_in_at`) use `java.time.Instant` mapped to PostgreSQL `TIMESTAMPTZ`, and show overlap checks use `tstzrange`.
 - **Enum Persistence:** All Java enums are stored with `@Enumerated(EnumType.STRING)` (never `ORDINAL`) so reordering enum constants never corrupts existing database rows.
@@ -140,6 +142,7 @@ Payment (`@Table(name = "payments")`)
 - method (Enum: PaymentMethod, nullable until gateway confirms method)
 - gatewayOrderId (String, UNIQUE NOT NULL)
 - gatewayPaymentId (String, UNIQUE, nullable until webhook/callback)
+- reviewReason (Enum: PaymentReviewReason, nullable — set when a payment needs a human to look at it, e.g. `AMOUNT_MISMATCH`; `NULL` means nothing to review)
 - createdAt (Instant / TIMESTAMPTZ, NOT NULL)
 - updatedAt (Instant / TIMESTAMPTZ, NOT NULL)
 - booking_id (FK → `bookings.id`, NOT NULL)
@@ -169,6 +172,7 @@ All enums are mapped with `@Enumerated(EnumType.STRING)`.
 - **BookingStatus** (*"Do I hold/own these seats?"*): `PENDING`, `CONFIRMED`, `EXPIRED`, `CANCELLED`
 - **PaymentStatus** (*"Where is the money?"*): `INITIATED`, `SUCCESS`, `FAILED`, `REFUND_PENDING`, `REFUNDED`
 - **PaymentMethod:** `UPI`, `CARD`, `NET_BANKING`, `WALLET`
+- **PaymentReviewReason** (*"Why does a human need to look at this payment?"*): `AMOUNT_MISMATCH`
 - **TicketStatus** (*"Is this pass valid at the gate?"*): `ACTIVE`, `USED`, `VOID`
 
 ---
@@ -194,7 +198,7 @@ All enums are mapped with `@Enumerated(EnumType.STRING)`.
 **Goal:** two users selecting overlapping seats for the same show must never both get them, and a multi-seat hold must be all-or-nothing.
 
 **Flow** — one transaction, `POST /api/shows/{showId}/holds` with a list of `show_seats.id`:
-1. Validate: show exists and `start_time > now()`; 1–10 seats requested; no duplicate IDs.
+1. Validate: show exists and `start_time > now()`; 1–10 seats requested; no duplicate IDs; the user has fewer than **3** `PENDING` bookings with `expires_at > now()` (configurable). The cap stops a single account from holding a whole show's seats. It is a soft limit: two simultaneous requests from the same user may both pass the count, which is acceptable.
 2. `INSERT` a `bookings` row: `status = 'PENDING'`, `expires_at = now() + interval '10 minutes'`, `total_amount = 0` (filled in at step 5).
 3. Claim the seats in one statement:
    ```sql
@@ -233,9 +237,11 @@ FOR UPDATE SKIP LOCKED;
 UPDATE bookings   SET status = 'EXPIRED'
 WHERE  id = :id AND status = 'PENDING';
 
+-- 3. Only if step 2 updated exactly 1 row:
 UPDATE show_seats SET status = 'AVAILABLE', booking_id = NULL
 WHERE  booking_id = :id AND status = 'HELD';
 ```
+- Seats are released **only when the booking's compare-and-set succeeded**. The row lock from step 1 already makes a 0-row result unlikely, but conditioning on the count keeps every status change in the system following the same rule: whoever wins the `WHERE status = ...` update owns the follow-up changes.
 - Uses the partial index `idx_bookings_pending_expires_at`, so the scan only touches pending rows.
 - `SKIP LOCKED` lets multiple instances share the work without blocking each other or double-processing.
 - Booking status and seat release happen in **one transaction**: a booking is never `EXPIRED` while its seats are still `HELD`.
@@ -252,14 +258,17 @@ WHERE  booking_id = :id AND status = 'HELD';
    - **Failure event:** act only if the payment is `INITIATED`. Otherwise (already `FAILED`, or already `SUCCESS` because the events arrived out of order) → return `200` and do nothing.
    - **Success event:** act if the payment is `INITIATED` **or `FAILED`**. A `FAILED` payment can still succeed: UPI and net-banking often time out first, and then the bank settles and the gateway sends a late success for the same `gateway_order_id`. Ignoring that would keep the customer's money without confirming or refunding. If the payment is already `SUCCESS`, `REFUND_PENDING` or `REFUNDED` → duplicate delivery → return `200` and do nothing. The `UNIQUE(gateway_payment_id)` and the one-`SUCCESS`-per-booking partial unique index are the database backstop if this check is ever bypassed.
 4. Failure event → `payments.status = 'FAILED'`, return `200`. The booking stays `PENDING` until it expires or the user retries.
-5. Success event (payment was `INITIATED` or `FAILED`) → check that the reported amount equals `payments.amount` (mismatch → flag for manual review), store `gateway_payment_id` and `method`, then attempt the compare-and-set:
-   ```sql
-   UPDATE bookings SET status = 'CONFIRMED'
-   WHERE  id = :bookingId AND status = 'PENDING';
-   ```
-   - **1 row updated:** `show_seats` `HELD → BOOKED` for this booking; `payments.status = 'SUCCESS'`; insert a `tickets` row (`ACTIVE`, random `unique_code`). Commit.
-   - **0 rows updated** (booking already `EXPIRED`, `CANCELLED`, or `CONFIRMED` by an earlier payment): the money arrived but the seats are not ours → `payments.status = 'REFUND_PENDING'` and the refund worker picks it up. Commit.
-6. Return `200` so the gateway stops retrying.
+5. Success event (payment was `INITIATED` or `FAILED`) → store `gateway_payment_id` and `method`, then check that the reported amount equals `payments.amount`:
+   - **Mismatch:** do **not** confirm the booking. Set `payments.status = 'REFUND_PENDING'` and `payments.review_reason = 'AMOUNT_MISMATCH'`, commit, return `200`. The refund worker returns the amount the gateway actually captured, and the booking stays `PENDING` until the user pays correctly or it expires. Admins see these rows through `GET /api/admin/payments`.
+   - **Match:** attempt the compare-and-set:
+     ```sql
+     UPDATE bookings SET status = 'CONFIRMED'
+     WHERE  id = :bookingId AND status = 'PENDING';
+     ```
+     - **1 row updated:** `show_seats` `HELD → BOOKED` for this booking; `payments.status = 'SUCCESS'`; insert a `tickets` row (`ACTIVE`, random `unique_code`). Commit.
+     - **0 rows updated** (booking already `EXPIRED`, `CANCELLED`, or `CONFIRMED` by an earlier payment): the money arrived but the seats are not ours → `payments.status = 'REFUND_PENDING'` and the refund worker picks it up. Commit.
+6. Refund event (same signature check and `FOR UPDATE` lock as above) → act only if the payment is `REFUND_PENDING`: set `payments.status = 'REFUNDED'`. If it is already `REFUNDED`, it is a duplicate delivery → do nothing. Any other status is unexpected → log it for investigation and do nothing.
+7. Return `200` so the gateway stops retrying.
 
 **Race with the expiry job:** if the job has locked the booking row, the webhook's `UPDATE` waits, then re-checks `status = 'PENDING'`, finds `EXPIRED`, updates 0 rows, and takes the refund path. If the webhook commits first, the job's `WHERE status = 'PENDING'` matches nothing. Exactly one wins.
 
@@ -314,6 +323,8 @@ Some rules span tables or need business logic, so the database cannot enforce th
 
 Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their entity (`{showId}`, `{bookingId}`), and `409 Conflict` for every lost race in §3. The paths below are the same ones used in §3.2–§3.6.
 
+**Dates and times:** timestamps in requests and responses are ISO-8601 instants in UTC (e.g. `2026-12-08T13:30:00Z`); the frontend converts them for display. A calendar-date parameter such as `?date=2026-12-08` is interpreted in **`Asia/Kolkata`** (all venues are in India, which has a single timezone): it selects shows with `start_time` in `[date 00:00 IST, date+1 00:00 IST)`. If venues outside India are ever added, store a `time_zone` column on `cities` and use the city's zone instead.
+
 **Naming note:** a hold is created under the show (`POST /api/shows/{showId}/holds`) because the user picks seats for a show. The hold creates a `PENDING` booking, and every later action addresses that booking (`/api/bookings/{bookingId}/...`).
 
 ### 4.1 Public (no auth)
@@ -354,4 +365,4 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 | POST | `/api/admin/screens/{screenId}/seats` | Bulk-create a screen's seat layout | — |
 | POST / PUT | `/api/admin/movies`, `/api/admin/movies/{movieId}` | Manage movies | — |
 | POST | `/api/admin/shows` | Schedule a show with its `show_pricing`. Generates `show_seats` in one transaction; overlap → `409` | §3.1, §3.7 |
-| GET | `/api/admin/payments?status=REFUND_PENDING` | Monitor stuck refunds and amount mismatches | §3.4 |
+| GET | `/api/admin/payments?status=REFUND_PENDING&reviewReason=AMOUNT_MISMATCH` | Monitor stuck refunds and payments flagged for review (both filters optional) | §3.4 |
