@@ -1,5 +1,6 @@
 package com.bharat.ticketbook.show;
 
+import com.bharat.ticketbook.booking.Booking;
 import com.bharat.ticketbook.catalog.Seat;
 import jakarta.persistence.*;
 import lombok.AccessLevel;
@@ -34,7 +35,9 @@ public class ShowSeat {
     @JoinColumn(name = "seat_id", nullable = false)
     private Seat seat;
 
-    // booking: mapped in the V4 step, once the Booking entity exists
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "booking_id")
+    private Booking booking;
 
     public ShowSeat(Show show, Seat seat, BigDecimal price) {
         this.show = show;
