@@ -83,6 +83,7 @@ Show (`@Table(name = "shows")`)
 - screen_id (FK → `screens.id`, NOT NULL)
 - check constraints: `CHECK (end_time > start_time)`
 - exclusion constraint: `EXCLUDE USING gist (screen_id WITH =, tstzrange(start_time, end_time, '[)') WITH &&)`
+- indexes: `CREATE INDEX idx_shows_movie_start ON shows(movie_id, start_time);` (serves `GET /api/movies/{movieId}/shows`; lookups by screen are already covered by the exclusion constraint's GiST index)
 - relationships: many Shows → one Movie, many Shows → one Screen, one Show → many ShowPricings, one Show → many ShowSeats, one Show → many Bookings
 
 ShowPricing (`@Table(name = "show_pricing")`)
@@ -107,7 +108,9 @@ ShowSeat (`@Table(name = "show_seats")`)
 - check constraints:
   - `CHECK (price >= 0)`
   - `CHECK ((status = 'AVAILABLE') = (booking_id IS NULL))` (enforces invariant: an `AVAILABLE` seat never points to a booking, and a `HELD`/`BOOKED` seat always points to one)
-- indexes: `CREATE INDEX idx_show_seats_show_status ON show_seats(show_id, status);`
+- indexes:
+  - `CREATE INDEX idx_show_seats_show_status ON show_seats(show_id, status);` (seat map and "seats left" counts)
+  - `CREATE INDEX idx_show_seats_booking ON show_seats(booking_id) WHERE booking_id IS NOT NULL;` (the expiry job and cancellation run `WHERE booking_id = :id`; partial because most rows are `AVAILABLE` with no booking)
 - relationships: many ShowSeats → one Show, many ShowSeats → one Seat, many ShowSeats → one Booking (nullable)
 
 Booking (`@Table(name = "bookings")`)
@@ -122,7 +125,9 @@ Booking (`@Table(name = "bookings")`)
 - check constraints:
   - `CHECK (total_amount >= 0)`
   - `CHECK (expires_at > created_at)`
-- indexes: `CREATE INDEX idx_bookings_pending_expires_at ON bookings(expires_at) WHERE status = 'PENDING';` (partial index keeps the expiry-job scan tiny; `status` is not repeated as a column because every indexed row is already `PENDING`)
+- indexes:
+  - `CREATE INDEX idx_bookings_pending_expires_at ON bookings(expires_at) WHERE status = 'PENDING';` (partial index keeps the expiry-job scan tiny; `status` is not repeated as a column because every indexed row is already `PENDING`)
+  - `CREATE INDEX idx_bookings_user_created ON bookings(user_id, created_at DESC);` (`GET /api/bookings` history and the per-user hold cap in §3.2)
 - relationships: many Bookings → one User, many Bookings → one Show, one Booking → many BookingSeats, one Booking → many ShowSeats (active holds/bookings only), one Booking → many Payments, one Booking → one Ticket (nullable until `CONFIRMED`)
 
 BookingSeat (`@Table(name = "booking_seats")`)
@@ -149,6 +154,9 @@ Payment (`@Table(name = "payments")`)
 - unique constraints:
   - `CREATE UNIQUE INDEX idx_payments_one_success_per_booking ON payments(booking_id) WHERE status = 'SUCCESS';` (partial unique index prevents a booking from ever recording two successful payments)
 - check constraints: `CHECK (amount > 0)`
+- indexes:
+  - `CREATE INDEX idx_payments_booking ON payments(booking_id);` (all payments of a booking; the partial unique index only covers `SUCCESS` rows)
+  - `CREATE INDEX idx_payments_refund_pending ON payments(updated_at) WHERE status = 'REFUND_PENDING';` (refund worker in §3.4 picks the oldest pending refunds first)
 - relationships: many Payments → one Booking
 
 Ticket (`@Table(name = "tickets")`)
@@ -158,6 +166,7 @@ Ticket (`@Table(name = "tickets")`)
 - issuedAt (Instant / TIMESTAMPTZ, NOT NULL)
 - checkedInAt (Instant / TIMESTAMPTZ, nullable — set upon venue entry scan)
 - booking_id (FK → `bookings.id`, UNIQUE NOT NULL)
+- check constraints: `CHECK ((status = 'USED') = (checked_in_at IS NOT NULL))` (a ticket is `USED` if and only if it has a check-in time)
 - relationships: one Ticket → one Booking
 
 ---
