@@ -1,0 +1,73 @@
+package com.bharat.ticketbook.config;
+
+import com.bharat.ticketbook.IntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Checks the URL rules in SecurityConfig for each role.
+ * No controllers exist yet, so "allowed" shows up as 404 (security let it through)
+ * and "blocked" as 401 (not logged in) or 403 (logged in, wrong role).
+ */
+@IntegrationTest
+@AutoConfigureMockMvc
+class SecurityRulesTest {
+
+    @Autowired
+    MockMvc mockMvc;
+
+    private static RequestPostProcessor as(String role) {
+        return jwt().authorities(new SimpleGrantedAuthority("ROLE_" + role));
+    }
+
+    @Test
+    void protectedEndpointWithoutTokenIs401() throws Exception {
+        mockMvc.perform(get("/api/users/me"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void publicEndpointNeedsNoToken() throws Exception {
+        mockMvc.perform(get("/api/cities"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void protectedEndpointWithTokenIsAllowed() throws Exception {
+        mockMvc.perform(get("/api/users/me").with(as("CUSTOMER")))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void customerCannotReachAdminEndpoints() throws Exception {
+        mockMvc.perform(get("/api/admin/cities").with(as("CUSTOMER")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void adminCanReachAdminEndpoints() throws Exception {
+        mockMvc.perform(get("/api/admin/cities").with(as("ADMIN")))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void customerCannotCheckIn() throws Exception {
+        mockMvc.perform(post("/api/check-ins").with(as("CUSTOMER")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void staffCanCheckIn() throws Exception {
+        mockMvc.perform(post("/api/check-ins").with(as("STAFF")))
+                .andExpect(status().isNotFound());
+    }
+}

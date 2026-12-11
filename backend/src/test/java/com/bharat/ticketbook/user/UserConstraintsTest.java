@@ -1,20 +1,17 @@
 package com.bharat.ticketbook.user;
 
+import com.bharat.ticketbook.IntegrationTest;
 import com.bharat.ticketbook.SqlStates;
-import com.bharat.ticketbook.TestcontainersConfiguration;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest
+@IntegrationTest
 @Transactional
-@Import(TestcontainersConfiguration.class)
 class UserConstraintsTest {
 
     @Autowired

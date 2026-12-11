@@ -1,13 +1,11 @@
 package com.bharat.ticketbook.show;
 
+import com.bharat.ticketbook.IntegrationTest;
 import com.bharat.ticketbook.SqlStates;
-import com.bharat.ticketbook.TestcontainersConfiguration;
 import com.bharat.ticketbook.catalog.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,9 +18,8 @@ import java.time.LocalDate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest
+@IntegrationTest
 @Transactional
-@Import(TestcontainersConfiguration.class)
 class ShowConstraintsTest {
 
     @Autowired CityRepository cityRepository;
