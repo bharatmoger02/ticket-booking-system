@@ -4,33 +4,49 @@ import com.bharat.ticketbook.user.User;
 import com.bharat.ticketbook.user.UserRepository;
 import com.bharat.ticketbook.user.UserResponse;
 import com.bharat.ticketbook.user.UserRole;
-import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
-@RequiredArgsConstructor
 public class AuthService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TokenService tokenService;
+    private final String dummyHash;
+
+    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, TokenService tokenService) {
+        this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
+        this.tokenService = tokenService;
+        // Lets "unknown email" take as long as "wrong password" (see login)
+        this.dummyHash = passwordEncoder.encode("dummy-password-for-timing");
+    }
 
     @Transactional
     public UserResponse register(RegisterRequest request) {
         User user = new User(
-                request.name().trim(),
-                request.email().trim(),
+                request.name(),
+                request.email(),
                 passwordEncoder.encode(request.password()),
                 request.phone(),
                 UserRole.CUSTOMER);
 
-        // A duplicate email/phone fails here with DataIntegrityViolationException,
-        // which GlobalExceptionHandler turns into 409 using the constraint name.
         return UserResponse.from(userRepository.saveAndFlush(user));
     }
 
-    private static String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value.trim();
+    @Transactional(readOnly = true)
+    public TokenResponse login(LoginRequest request) {
+        User user = userRepository.findByEmail(request.email()).orElse(null);
+
+        // Always run the slow BCrypt check, even when the user doesn't exist
+        String hash = (user != null) ? user.getPasswordHash() : dummyHash;
+        boolean passwordMatches = passwordEncoder.matches(request.password(), hash);
+
+        if (user == null || !passwordMatches) {
+            throw new InvalidCredentialsException();
+        }
+        return tokenService.issue(user);
     }
 }
