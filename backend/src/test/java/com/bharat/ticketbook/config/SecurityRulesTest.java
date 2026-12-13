@@ -43,7 +43,7 @@ class SecurityRulesTest {
 
     @Test
     void protectedEndpointWithTokenIsAllowed() throws Exception {
-        mockMvc.perform(get("/api/users/me").with(as("CUSTOMER")))
+        mockMvc.perform(get("/api/bookings").with(as("CUSTOMER")))
                 .andExpect(status().isNotFound());
     }
 
