@@ -27,7 +27,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Map<String, String> CONSTRAINT_MESSAGES = Map.of(
             "idx_users_email_lower", "Email is already registered",
             "uq_users_phone", "Phone number is already registered",
-            "no_overlapping_shows_per_screen", "This show overlaps another show on the same screen"
+            "no_overlapping_shows_per_screen", "This show overlaps another show on the same screen",
+            "uq_cities_name_state", "This city already exists in that state"
     );
 
     /** 400: @Valid failed on a request body. Lists the problem for each field. */

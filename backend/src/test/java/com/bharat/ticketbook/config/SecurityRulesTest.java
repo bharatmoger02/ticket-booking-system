@@ -38,12 +38,12 @@ class SecurityRulesTest {
     @Test
     void publicEndpointNeedsNoToken() throws Exception {
         mockMvc.perform(get("/api/cities"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk());              // now a real endpoint
     }
 
     @Test
     void protectedEndpointWithTokenIsAllowed() throws Exception {
-        mockMvc.perform(get("/api/bookings").with(as("CUSTOMER")))
+        mockMvc.perform(get("/api/nothing-here").with(as("CUSTOMER")))
                 .andExpect(status().isNotFound());
     }
 
@@ -55,7 +55,7 @@ class SecurityRulesTest {
 
     @Test
     void adminCanReachAdminEndpoints() throws Exception {
-        mockMvc.perform(get("/api/admin/cities").with(as("ADMIN")))
+        mockMvc.perform(get("/api/admin/nothing-here").with(as("ADMIN")))
                 .andExpect(status().isNotFound());
     }
 
