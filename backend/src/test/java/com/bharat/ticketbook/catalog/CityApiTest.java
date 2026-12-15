@@ -118,4 +118,16 @@ class CityApiTest {
                                 """))
                 .andExpect(status().isNotFound());
     }
+
+    @Test
+    void duplicateCityIgnoringCaseIs409() throws Exception {
+        createCity("""
+            {"name": "Karwar", "state": "Karnataka"}
+            """).andExpect(status().isCreated());
+        createCity("""
+            {"name": "KARWAR", "state": "karnataka"}
+            """)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("This city already exists in that state"));
+    }
 }

@@ -28,7 +28,9 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             "idx_users_email_lower", "Email is already registered",
             "uq_users_phone", "Phone number is already registered",
             "no_overlapping_shows_per_screen", "This show overlaps another show on the same screen",
-            "uq_cities_name_state", "This city already exists in that state"
+            "idx_cities_name_state_lower", "This city already exists in that state",
+            "idx_venues_city_name_lower", "A venue with this name already exists in this city",
+            "idx_screens_venue_name_lower", "A screen with this name already exists in this venue"
     );
 
     /** 400: @Valid failed on a request body. Lists the problem for each field. */
