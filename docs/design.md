@@ -62,7 +62,13 @@ Seat (`@Table(name = "seats")`)
 - seatType (Enum: SeatType, NOT NULL)
 - screen_id (FK → `screens.id`, NOT NULL)
 - unique constraints: `UNIQUE(screen_id, row_label, seat_number)`
+- check constraints: `CHECK (seat_number > 0)`
 - relationships: many Seats → one Screen, one Seat → many ShowSeats
+- layout creation (`POST /api/admin/screens/{screenId}/seats`):
+  - The admin sends every row explicitly: `rowLabel` (1–5 letters, stored upper-case), `seatCount` (1–100) and `seatType`. Seats in a row are numbered from 1. At most 50 rows per request.
+  - A screen gets its layout **once**; a second request is rejected with `409`. Shows will reference these seats, so changing the layout of a screen in use needs its own design and is out of scope for now. A row label repeated within one request is a client error (`400`).
+  - Concurrency: the service locks the screen row (`SELECT ... FOR UPDATE`) before checking whether seats exist, so two parallel requests for the same screen run one after the other and the second gets `409`. `UNIQUE(screen_id, row_label, seat_number)` is the database backstop.
+  - All seats are inserted in one transaction with JDBC batching (`allocationSize = 50`, `batch_size = 50`): about 3 sequence calls and 3 insert batches for 150 seats.
 
 Movie (`@Table(name = "movies")`)
 - id (Long, Primary Key)

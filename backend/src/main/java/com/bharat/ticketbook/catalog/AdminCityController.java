@@ -22,4 +22,5 @@ public class AdminCityController {
     public CityResponse update(@PathVariable Long cityId, @Valid @RequestBody CityRequest request) {
         return cityService.update(cityId, request);
     }
+
 }

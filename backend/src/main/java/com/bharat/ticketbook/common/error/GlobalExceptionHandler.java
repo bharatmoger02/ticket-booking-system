@@ -30,7 +30,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             "no_overlapping_shows_per_screen", "This show overlaps another show on the same screen",
             "idx_cities_name_state_lower", "This city already exists in that state",
             "idx_venues_city_name_lower", "A venue with this name already exists in this city",
-            "idx_screens_venue_name_lower", "A screen with this name already exists in this venue"
+            "idx_screens_venue_name_lower", "A screen with this name already exists in this venue",
+            "uq_seats_screen_row_num", "This screen already has a seat layout"
     );
 
     /** 400: @Valid failed on a request body. Lists the problem for each field. */
