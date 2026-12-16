@@ -32,7 +32,7 @@ City (`@Table(name = "cities")`)
 - id (Long, Primary Key)
 - name (String, NOT NULL — e.g., "Aurangabad")
 - state (String, NOT NULL — e.g., "Maharashtra", "Bihar")
-- unique constraints: `UNIQUE(name, state)` (allows same city name in different states)
+- unique constraints: `CREATE UNIQUE INDEX idx_cities_name_state_lower ON cities (LOWER(name), LOWER(state));` (case-insensitive, so "Pune" and "pune" in one state clash; allows the same city name in different states, e.g. Aurangabad in Maharashtra and in Bihar. Added in V5, replacing V2's case-sensitive `uq_cities_name_state`)
 - relationships: one City → many Venues
 
 Venue (`@Table(name = "venues")`)
@@ -40,7 +40,8 @@ Venue (`@Table(name = "venues")`)
 - name (String, NOT NULL)
 - address (String, NOT NULL)
 - city_id (FK → `cities.id`, NOT NULL)
-- unique constraints: `UNIQUE(city_id, name)`
+- unique constraints: `CREATE UNIQUE INDEX idx_venues_city_name_lower ON venues (city_id, LOWER(name));` (case-insensitive within a city; `city_id` leads so the index also serves "venues in this city" lookups. Added in V5, replacing V2's `uq_venues_city_name`)
+- a venue cannot be moved to another city: its screens and shows belong to it, so an update with a different `city_id` is rejected with `409`
 - relationships: many Venues → one City, one Venue → many Screens
 
 Screen (`@Table(name = "screens")`)
@@ -48,7 +49,8 @@ Screen (`@Table(name = "screens")`)
 - name (String, NOT NULL — e.g., "Screen 1", "Audi 2")
 - cleaningBufferMinutes (Integer, NOT NULL, default `15` — turn-around time between shows for this screen; stored on `Screen` because large IMAX/recliner auditoriums take longer to clean than small screens)
 - venue_id (FK → `venues.id`, NOT NULL)
-- unique constraints: `UNIQUE(venue_id, name)`
+- unique constraints: `CREATE UNIQUE INDEX idx_screens_venue_name_lower ON screens (venue_id, LOWER(name));` (case-insensitive within a venue. Added in V5, replacing V2's `uq_screens_venue_name`)
+- a screen cannot be moved to another venue (update with a different `venue_id` → `409`). Changing `cleaningBufferMinutes` affects only shows scheduled afterwards, because each show's `endTime` is calculated once at creation
 - check constraints: `CHECK (cleaning_buffer_minutes >= 0)`
 - relationships: many Screens → one Venue, one Screen → many Seats, one Screen → many Shows
 *(Note: `totalSeats` is not stored as a column to prevent drift from actual `seats` rows; derive via `COUNT(*)`.)*
