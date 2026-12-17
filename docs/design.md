@@ -76,11 +76,12 @@ Movie (`@Table(name = "movies")`)
 - durationMinutes (Integer, NOT NULL)
 - language (String, NOT NULL)
 - genre (String, NOT NULL)
-- certificate (String, NOT NULL — e.g., "U", "UA", "A")
-- posterUrl (String)
-- releaseDate (LocalDate, NOT NULL)
-- unique constraints: `UNIQUE(title, language, release_date)`
-- check constraints: `CHECK (duration_minutes > 0)`
+- certificate (String, NOT NULL — a CBFC rating: `U`, `UA`, `UA 7+`, `UA 13+`, `UA 16+`, `A`, `S`. The column has no `CHECK`; the request DTO validates the list)
+- posterUrl (String, nullable — must be an http(s) URL; blank input is stored as `NULL`)
+- releaseDate (LocalDate, NOT NULL — may be in the past, for re-releases)
+- unique constraints: `CREATE UNIQUE INDEX idx_movies_title_lang_date_lower ON movies (LOWER(title), LOWER(language), release_date);` (title alone is not unique: remakes such as *Drishyam* (Malayalam 2013, Hindi 2015) and dubbed releases such as *RRR* (several languages, same day) are separate rows, because shows are language-specific. Case-insensitive; added in V6, replacing V2's `uq_movies_title_lang_date`)
+- check constraints: `CHECK (duration_minutes > 0)`, `CHECK (poster_url <> '')`
+- changing `durationMinutes` affects only shows scheduled afterwards; existing shows keep their stored `endTime`
 - relationships: one Movie → many Shows
 
 Show (`@Table(name = "shows")`)

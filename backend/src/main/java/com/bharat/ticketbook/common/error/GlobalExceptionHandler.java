@@ -16,8 +16,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @RestControllerAdvice
@@ -73,10 +76,20 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred");
     }
 
+    private static final Pattern CONSTRAINT_IN_MESSAGE = Pattern.compile("constraint \"([^\"]+)\"");
+
     private static String constraintName(Throwable ex) {
         for (Throwable t = ex; t != null; t = t.getCause()) {
-            if (t instanceof ConstraintViolationException cve) {
+            if (t instanceof ConstraintViolationException cve && cve.getConstraintName() != null) {
                 return cve.getConstraintName();
+            }
+            // Fallback: Postgres puts the name in its message, e.g.
+            // 'conflicting key value violates exclusion constraint "no_overlapping_shows_per_screen"'
+            if (t instanceof SQLException sql && sql.getMessage() != null) {
+                Matcher m = CONSTRAINT_IN_MESSAGE.matcher(sql.getMessage());
+                if (m.find()) {
+                    return m.group(1);
+                }
             }
         }
         return null;
