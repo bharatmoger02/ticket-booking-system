@@ -21,7 +21,7 @@ public class Movie {
     @Setter(AccessLevel.NONE)
     private Long id;
 
-    @Column(nullable = false, length = 50)
+    @Column(nullable = false, length = 255)
     private String title;
 
     @Column(nullable = false)
@@ -33,9 +33,10 @@ public class Movie {
     @Column(nullable = false, length = 50)
     private String genre;
 
-    @Column(nullable = false, length = 50)
+    @Column(nullable = false, length = 10)
     private String certificate;
 
+    @Column(length = 2048)
     private String posterUrl;
 
     @Column(nullable = false)

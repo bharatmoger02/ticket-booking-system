@@ -24,14 +24,15 @@ import java.util.Map;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     /** Database constraint name -> message safe to show to the client. */
-    private static final Map<String, String> CONSTRAINT_MESSAGES = Map.of(
-            "idx_users_email_lower", "Email is already registered",
-            "uq_users_phone", "Phone number is already registered",
-            "no_overlapping_shows_per_screen", "This show overlaps another show on the same screen",
-            "idx_cities_name_state_lower", "This city already exists in that state",
-            "idx_venues_city_name_lower", "A venue with this name already exists in this city",
-            "idx_screens_venue_name_lower", "A screen with this name already exists in this venue",
-            "uq_seats_screen_row_num", "This screen already has a seat layout"
+    private static final Map<String, String> CONSTRAINT_MESSAGES = Map.ofEntries(
+            Map.entry("idx_users_email_lower", "Email is already registered"),
+            Map.entry("uq_users_phone", "Phone number is already registered"),
+            Map.entry("no_overlapping_shows_per_screen", "This show overlaps another show on the same screen"),
+            Map.entry ("idx_cities_name_state_lower", "This city already exists in that state"),
+            Map.entry ("idx_venues_city_name_lower", "A venue with this name already exists in this city"),
+            Map.entry("idx_screens_venue_name_lower", "A screen with this name already exists in this venue"),
+            Map.entry("uq_seats_screen_row_num", "This screen already has a seat layout"),
+            Map.entry("idx_movies_title_lang_date_lower", "This movie already exists for that language and release date")
     );
 
     /** 400: @Valid failed on a request body. Lists the problem for each field. */
