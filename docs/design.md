@@ -341,7 +341,13 @@ Some rules span tables or need business logic, so the database cannot enforce th
 
 Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their entity (`{showId}`, `{bookingId}`), and `409 Conflict` for every lost race in §3. The paths below are the same ones used in §3.2–§3.6.
 
-**Dates and times:** timestamps in requests and responses are ISO-8601 instants in UTC (e.g. `2026-12-08T13:30:00Z`); the frontend converts them for display. A calendar-date parameter such as `?date=2026-12-08` is interpreted in **`Asia/Kolkata`** (all venues are in India, which has a single timezone): it selects shows with `start_time` in `[date 00:00 IST, date+1 00:00 IST)`. If venues outside India are ever added, store a `time_zone` column on `cities` and use the city's zone instead.
+**Dates and times:** timestamps in requests and responses are ISO-8601 instants in UTC (e.g. `2026-12-08T13:30:00Z`); the frontend converts them for display. A calendar-date parameter such as `?date=2026-12-08` is interpreted in **`Asia/Kolkata`** (all venues are in India, which has a single timezone): it selects shows with `start_time` in `[date 00:00 IST, date+1 00:00 IST)`. If venues outside India are ever added, store a `time_zone` column on `cities` and use the city's zone instead. The zone is configured once as `app.catalog.time-zone`. Shows that have already started are never listed, and `date` defaults to today.
+
+**Browsing responses:**
+- `GET /api/shows/{showId}` returns `movieEndsAt` (start + movie duration) instead of the stored `end_time`, which includes the cleaning buffer and is a scheduling detail. It loads show, movie, screen, venue and city in one query (`join fetch`).
+- `GET /api/shows/{showId}/seats` is a DTO projection (one query, no entities), sorted like a cinema: by row-label length, then label, then seat number (`A … Z, AA, AB …`). Each entry carries the `showSeatId` used when holding seats.
+- `GET /api/movies/{movieId}/shows` groups shows by venue (ordered by venue name, then start time) and uses `idx_shows_movie_start`.
+- Integration tests assert the number of SQL statements for these endpoints, so an N+1 regression fails the build.
 
 **Naming note:** a hold is created under the show (`POST /api/shows/{showId}/holds`) because the user picks seats for a show. The hold creates a `PENDING` booking, and every later action addresses that booking (`/api/bookings/{bookingId}/...`).
 

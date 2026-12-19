@@ -3,6 +3,7 @@ package com.bharat.ticketbook.common.error;
 import lombok.extern.slf4j.Slf4j;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -93,5 +94,13 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             }
         }
         return null;
+    }
+
+    /** 409: lost a lock race, e.g. a deadlock between two overlapping seat holds (§3.2). */
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    ProblemDetail handleLockFailure(PessimisticLockingFailureException ex) {
+        log.info("Lock conflict; the client should refresh and retry", ex);
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT,
+                "One or more seats were just taken. Please refresh the seat map.");
     }
 }
