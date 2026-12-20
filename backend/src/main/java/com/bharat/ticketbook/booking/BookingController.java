@@ -1,0 +1,31 @@
+package com.bharat.ticketbook.booking;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/bookings")
+@RequiredArgsConstructor
+public class BookingController {
+
+    private final BookingQueryService bookingQueryService;
+
+    @GetMapping
+    public List<BookingSummary> myBookings(@AuthenticationPrincipal Jwt jwt) {
+        return bookingQueryService.myBookings(userId(jwt));
+    }
+
+    @GetMapping("/{bookingId}")
+    public BookingDetailsResponse myBooking(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID bookingId) {
+        return bookingQueryService.myBooking(userId(jwt), bookingId);
+    }
+
+    private static UUID userId(Jwt jwt) {
+        return UUID.fromString(jwt.getSubject());
+    }
+}

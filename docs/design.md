@@ -265,6 +265,11 @@ WHERE  booking_id = :id AND status = 'HELD';
 - Booking status and seat release happen in **one transaction**: a booking is never `EXPIRED` while its seats are still `HELD`.
 - `INITIATED` payments are left alone: if the gateway later reports success, §3.4 refunds it.
 - Up to ~30 s lag after `expires_at` is acceptable; the seat simply stays held a little longer.
+- Implementation notes:
+  - The `@Scheduled` job (`HoldExpiryJob`) and the transactional work (`HoldExpiryService.expireBatch`) are separate beans. `@Transactional` works through Spring's proxy, so a call from inside the same class would silently run without a transaction, and `FOR UPDATE` would release its locks immediately.
+  - The job uses `fixedDelay` (interval `app.booking.expiry-interval`, default 30 s), so a slow run never overlaps the next one. Batches of 200; anything left over is taken on the next run.
+  - The raw `UPDATE bookings` also sets `version = version + 1`, so JPA's `@Version` check still notices the change if a stale `Booking` entity is saved later.
+  - Scheduling is switched off in tests (`app.scheduling.enabled=false`); tests call `expireBatch` directly, including a two-thread test that simulates two app instances.
 
 ### 3.4 Payments & Idempotent Webhooks
 **Initiating payment** (`POST /api/bookings/{bookingId}/payments`): allowed only if the booking is `PENDING`, `expires_at > now()`, and belongs to the caller. Create a gateway order for `bookings.total_amount`, insert a `payments` row (`INITIATED`, `gateway_order_id`), and return the order details to the frontend. A user may retry (several `INITIATED` rows per booking is fine); the partial unique index still allows only one `SUCCESS`.
