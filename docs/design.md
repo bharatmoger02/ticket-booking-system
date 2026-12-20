@@ -316,6 +316,10 @@ A payment that succeeds while the booking is still `PENDING` (even a few seconds
   3. `tickets.status = 'VOID'`.
   4. The `SUCCESS` payment → `REFUND_PENDING` (the refund worker in §3.4 takes over).
 - `booking_seats` rows are untouched: they keep the record of what was bought and at what price.
+- Endpoint: `POST /api/bookings/{bookingId}/cancel`, not `DELETE`: the booking is never deleted, it stays as `CANCELLED` with its seat ledger. The response is the updated booking.
+- The owner check is part of the compare-and-set (`AND user_id = :userId`). When it updates 0 rows, a follow-up read explains why: someone else's or an unknown booking → `404` (never `403`, which would confirm the booking exists); otherwise `409` naming the current status (already cancelled, expired or paid).
+- A `PENDING` booking past `expires_at` that the expiry job has not reached yet can still be cancelled; the seats are released either way.
+- Tested as a real race: cancellation and the expiry job run in parallel on the same expired hold, and exactly one of them changes the booking.
 
 ### 3.6 Gate Check-In (QR Scan)
 Requires the `STAFF` or `ADMIN` role. One atomic statement, so the same QR cannot be used twice even if two gates scan it at once:
