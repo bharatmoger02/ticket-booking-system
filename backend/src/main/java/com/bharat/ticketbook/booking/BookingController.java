@@ -14,6 +14,7 @@ import java.util.UUID;
 public class BookingController {
 
     private final BookingQueryService bookingQueryService;
+    private final BookingCancellationService bookingCancellationService;
 
     @GetMapping
     public List<BookingSummary> myBookings(@AuthenticationPrincipal Jwt jwt) {
@@ -27,5 +28,11 @@ public class BookingController {
 
     private static UUID userId(Jwt jwt) {
         return UUID.fromString(jwt.getSubject());
+    }
+
+    @PostMapping("/{bookingId}/cancel")
+    public BookingDetailsResponse cancel(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID bookingId) {
+        bookingCancellationService.cancel(userId(jwt), bookingId);
+        return bookingQueryService.myBooking(userId(jwt), bookingId);
     }
 }
