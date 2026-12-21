@@ -273,6 +273,13 @@ WHERE  booking_id = :id AND status = 'HELD';
 
 ### 3.4 Payments & Idempotent Webhooks
 **Initiating payment** (`POST /api/bookings/{bookingId}/payments`): allowed only if the booking is `PENDING`, `expires_at > now()`, and belongs to the caller. Create a gateway order for `bookings.total_amount`, insert a `payments` row (`INITIATED`, `gateway_order_id`), and return the order details to the frontend. A user may retry (several `INITIATED` rows per booking is fine); the partial unique index still allows only one `SUCCESS`.
+- Response (`201`): `paymentId`, `gatewayOrderId`, `amount`, `currency` (`INR`), and `payBefore` (the booking's `expires_at`, so checkout can show a countdown).
+- The amount always comes from `bookings.total_amount`, never from the request body (§3.7).
+- Someone else's or an unknown booking → `404` (owner check inside the lookup, as in §3.5); not `PENDING` or `expires_at` already passed (even before the expiry job runs) → `409`.
+- No lock or compare-and-set here, on purpose: starting a payment changes no booking or seat state. If the hold expires right after the check, the webhook's compare-and-set below decides, and the payment takes the refund path. The check only stops payments that obviously cannot succeed.
+- Implementation notes:
+  - The gateway sits behind a `PaymentGateway` interface (`createOrder(amount, receipt)` → order id, amount, currency); the booking id is passed as the receipt. For now `FakePaymentGateway` makes up `order_…` ids; a real gateway (Razorpay, Stripe) replaces it without touching `PaymentService`.
+  - The fake gateway runs in memory, so it is called inside the `@Transactional` method. A real gateway is a slow network call: then read the booking, call the gateway **outside** any transaction, and insert the `payments` row afterwards, so no database connection is held during the HTTP call. The order must exist first because `gateway_order_id` is `NOT NULL`.
 
 **Webhook handling** (`POST /api/webhooks/payment`) — gateways retry and may deliver the same event more than once, so the handler must be idempotent:
 1. Verify the gateway signature, otherwise `401`.
