@@ -40,4 +40,6 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
         where b.id = :bookingId and b.user.id = :userId
         """)
     Optional<BookingSummary> findSummaryOfUser(@Param("bookingId") UUID bookingId, @Param("userId") UUID userId);
+
+    Optional<Booking> findByIdAndUserId(UUID id, UUID userId);
 }
