@@ -302,6 +302,17 @@ WHERE  booking_id = :id AND status = 'HELD';
 
 **Race with the expiry job:** if the job has locked the booking row, the webhook's `UPDATE` waits, then re-checks `status = 'PENDING'`, finds `EXPIRED`, updates 0 rows, and takes the refund path. If the webhook commits first, the job's `WHERE status = 'PENDING'` matches nothing. Exactly one wins.
 
+**Webhook implementation notes:**
+- **Signature:** header `X-Gateway-Signature` = hex `HMAC-SHA256(secret, raw request body)`. The secret is `app.payment.webhook-secret` (at least 32 bytes; the app refuses to start without it, like `app.jwt.secret`). Kept out of git: `application-local.properties` locally, a fixed test-only value in `application-test.properties`.
+- The controller takes the body as `byte[]` and verifies **before** parsing: parsing and re-serialising would change the bytes (`250.00` → `250.0`, key order, whitespace) and break the HMAC. Signatures are compared with `MessageDigest.isEqual` (constant time), so response timing leaks nothing about a guessed signature. A new `Mac` instance per call, because `Mac` is not thread-safe.
+- Responses: wrong or missing signature → `401`; signed but unreadable JSON → `400`; everything else, including an unknown order or event type → `200`, so the gateway stops retrying.
+- Payload (the fake gateway's format): `{"event": "payment.success" | "payment.failed" | "refund.processed", "orderId", "paymentId", "amount", "method"}`. Amounts are compared with `BigDecimal.compareTo` (`250.0` equals `250.00`).
+- **Why duplicates are harmless**, layer by layer: the `FOR UPDATE` lock on the payment row makes a parallel duplicate wait for the first delivery to commit; the status check then makes it a no-op; the booking compare-and-set lets at most one transaction confirm; and `UNIQUE(gateway_payment_id)`, the one-`SUCCESS`-per-booking index and `uq_tickets_booking` stop anything that slips past the code.
+- Status changes use `JdbcTemplate` like the expiry job and cancellation, and set `updated_at = now()` explicitly: `@UpdateTimestamp` only fires on JPA saves, and the refund worker's index orders by `updated_at`. The ticket is saved through JPA in the same transaction so Hibernate assigns its UUIDv7.
+- Ticket `unique_code` (the QR payload): 24 bytes from `SecureRandom`, Base64url without padding (32 characters), so codes cannot be guessed.
+- **Lock order:** the webhook locks **payment → booking**. Any other transaction that touches both (cancelling a `CONFIRMED` booking, §3.5) must lock them in the same order, or the two can deadlock.
+- Tested: bad signature, confirm, sequential and parallel duplicate deliveries (one ticket), success after cancel → refund, amount mismatch, late success after failure, failure after success ignored, refund event and its duplicate, unknown order, and a real race between the webhook and the expiry job (exactly one wins, never a mixed state).
+
 A payment that succeeds while the booking is still `PENDING` (even a few seconds past `expires_at`, before the job runs) is confirmed: the seats are still held for this booking, so honouring the payment is safe and better for the customer.
 
 **Refund worker:** a scheduled job picks up `REFUND_PENDING` payments and calls the gateway refund API, using `payments.id` as the gateway idempotency key so retries never refund twice. The gateway's refund webhook moves the payment to `REFUNDED`.
