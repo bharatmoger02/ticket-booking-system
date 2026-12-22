@@ -376,6 +376,12 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 - `GET /api/movies/{movieId}/shows` groups shows by venue (ordered by venue name, then start time) and uses `idx_shows_movie_start`.
 - Integration tests assert the number of SQL statements for these endpoints, so an N+1 regression fails the build.
 
+**Ticket response** (`GET /api/bookings/{bookingId}/ticket`):
+- Returns `ticketId`, `code` (the QR payload, §3.6), `status`, `issuedAt`, `checkedInAt` (null until scanned) and the same `booking` object as `GET /api/bookings/{bookingId}` (summary + seats), so the ticket screen needs one call.
+- Someone else's or an unknown booking → `404` (the owner check runs first, by reusing `BookingQueryService.myBooking`). A booking without a ticket (`PENDING`, `EXPIRED`, or cancelled before payment) → `404` naming the booking's status.
+- A ticket is returned in **every** status: `VOID` after a confirmed booking is cancelled, `USED` after check-in. The customer sees why it no longer works instead of a "not found".
+- Three queries: booking summary, its seats, the ticket (`findByBookingId`; `uq_tickets_booking` guarantees at most one).
+
 **Naming note:** a hold is created under the show (`POST /api/shows/{showId}/holds`) because the user picks seats for a show. The hold creates a `PENDING` booking, and every later action addresses that booking (`/api/bookings/{bookingId}/...`).
 
 ### 4.1 Public (no auth)
@@ -400,7 +406,7 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 | GET | `/api/bookings/{bookingId}` | Booking details, seats, status, `expires_at` | — |
 | POST | `/api/bookings/{bookingId}/payments` | Create a gateway order for a `PENDING` booking | §3.4 |
 | POST | `/api/bookings/{bookingId}/cancel` | Cancel a `PENDING` or `CONFIRMED` booking | §3.5 |
-| GET | `/api/bookings/{bookingId}/ticket` | Ticket with QR payload (`unique_code`), only once `CONFIRMED` | §3.4 |
+| GET | `/api/bookings/{bookingId}/ticket` | Ticket with QR payload (`unique_code`) and booking details; exists once `CONFIRMED`, also shown when `USED` or `VOID` | §3.4, §4 |
 
 ### 4.3 Staff (`STAFF` or `ADMIN` role)
 | Method | Path | Purpose | Ref |
