@@ -157,6 +157,7 @@ Payment (`@Table(name = "payments")`)
 - gatewayOrderId (String, UNIQUE NOT NULL)
 - gatewayPaymentId (String, UNIQUE, nullable until webhook/callback)
 - reviewReason (Enum: PaymentReviewReason, nullable — set when a payment needs a human to look at it, e.g. `AMOUNT_MISMATCH`; `NULL` means nothing to review)
+- refundRequestedAt (Instant, nullable — when the refund worker last asked the gateway to refund this payment; its lease, §3.4)
 - createdAt (Instant / TIMESTAMPTZ, NOT NULL)
 - updatedAt (Instant / TIMESTAMPTZ, NOT NULL)
 - booking_id (FK → `bookings.id`, NOT NULL)
@@ -316,6 +317,25 @@ WHERE  booking_id = :id AND status = 'HELD';
 A payment that succeeds while the booking is still `PENDING` (even a few seconds past `expires_at`, before the job runs) is confirmed: the seats are still held for this booking, so honouring the payment is safe and better for the customer.
 
 **Refund worker:** a scheduled job picks up `REFUND_PENDING` payments and calls the gateway refund API, using `payments.id` as the gateway idempotency key so retries never refund twice. The gateway's refund webhook moves the payment to `REFUNDED`.
+
+**Refund worker implementation notes:**
+- **No lock during the gateway call.** A slow gateway would otherwise hold a DB connection and the payment row lock, blocking webhooks and cancellations on that payment. The work is split into a short claim transaction and an HTTP call made outside any transaction.
+- **The claim is a lease** (`payments.refund_requested_at`, V7), taken in one statement:
+  ```sql
+  UPDATE payments SET refund_requested_at = now()
+  WHERE  id IN (SELECT id FROM payments
+                WHERE  status = 'REFUND_PENDING'
+                  AND  (refund_requested_at IS NULL OR refund_requested_at < now() - :retryAfter)
+                ORDER  BY updated_at LIMIT :batch
+                FOR UPDATE SKIP LOCKED)
+  RETURNING id, gateway_payment_id;
+  ```
+  `SKIP LOCKED` keeps two worker instances from claiming the same rows and skips a payment the webhook is processing right now. The row lock ends at commit; the lease is what stops anyone asking again before `app.payment.refund-retry-after` (`PT15M`). It also stops the worker from calling again on every run while it waits for `refund.processed`. The order uses `idx_payments_refund_pending`.
+- **Crashes are safe.** A crash after the claim, or after the gateway accepted the refund, leaves the payment `REFUND_PENDING`; the lease runs out and the next run asks again with the same idempotency key, so the gateway returns the refund it already made. A failed call is logged and retried the same way.
+- **Full refund, no amount.** The worker refunds by `gateway_payment_id` with no amount ("everything captured"), which is also correct for `AMOUNT_MISMATCH`, where the captured amount differs from `payments.amount`.
+- The worker never sets `REFUNDED` itself: only the signed `refund.processed` webhook does.
+- Three beans, as with hold expiry: `RefundJob` (`@Scheduled`, every `app.payment.refund-interval`, `PT1M`), `RefundWorker` (not transactional, calls `PaymentGateway.refund(gatewayPaymentId, idempotencyKey)`), `RefundClaimService` (`@Transactional` claim). `FakePaymentGateway` remembers idempotency keys like a real gateway.
+- Tested: one refund requested and the lease recorded, no second call while the lease is fresh, a retry after the lease expires still makes exactly one refund, the refund webhook ends it, `INITIATED` payments untouched, and two workers in parallel claim each payment once.
 
 ### 3.5 User Cancellation
 - **`PENDING` booking** (user leaves checkout). In one transaction, using the same compare-and-set as the expiry job:
