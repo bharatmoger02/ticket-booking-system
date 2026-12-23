@@ -57,6 +57,8 @@ public class Payment {
     @JoinColumn(name = "booking_id", nullable = false)
     private Booking booking;
 
+    private Instant refundRequestedAt;
+
     public Payment(Booking booking, BigDecimal amount, String gatewayOrderId) {
         this.booking = booking;
         this.amount = amount;
