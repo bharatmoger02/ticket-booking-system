@@ -17,6 +17,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import static org.hamcrest.Matchers.matchesPattern;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -80,7 +81,7 @@ class TicketApiTest {
         ticketAs(alice, booking)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
-                .andExpect(jsonPath("$.code.length()").value(32))
+                .andExpect(jsonPath("$.code", matchesPattern("[A-Za-z0-9_-]{32}")))
                 .andExpect(jsonPath("$.checkedInAt").isEmpty())
                 .andExpect(jsonPath("$.booking.booking.status").value("CONFIRMED"))
                 .andExpect(jsonPath("$.booking.seats.length()").value(1));
