@@ -328,16 +328,32 @@ A payment that succeeds while the booking is still `PENDING` (even a few seconds
   WHERE  booking_id = :id AND status = 'HELD';
   ```
   If the user clicks Cancel at the same moment a success webhook arrives, the two `UPDATE ... WHERE status = 'PENDING'` statements race on the same booking row and exactly one changes it. If the cancellation commits first, the webhook updates 0 rows and takes the `REFUND_PENDING` path in §3.4. If the webhook commits first, the cancellation updates 0 rows and returns `409`, because the booking is now `CONFIRMED`. The user can still cancel it under the confirmed-booking rule below.
-- **`CONFIRMED` booking**, allowed until a cutoff (e.g. 2 hours before `shows.start_time`). In one transaction:
-  1. `UPDATE bookings SET status = 'CANCELLED' WHERE id = :id AND status = 'CONFIRMED'` (0 rows → `409`).
-  2. `show_seats` `BOOKED → AVAILABLE`, `booking_id = NULL`. The seats can be sold again.
-  3. `tickets.status = 'VOID'`.
-  4. The `SUCCESS` payment → `REFUND_PENDING` (the refund worker in §3.4 takes over).
+- **`CONFIRMED` booking**, allowed until a cutoff before `shows.start_time` (`app.booking.cancellation-cutoff`, default `PT2H`). In one transaction:
+  1. Lock the booking's `SUCCESS` payment first (owner check in the join):
+     ```sql
+     SELECT p.id FROM payments p JOIN bookings b ON b.id = p.booking_id
+     WHERE  p.booking_id = :id AND b.user_id = :userId AND p.status = 'SUCCESS'
+     FOR UPDATE OF p;            -- no row → not confirmed, not the caller's, or already cancelled
+     ```
+  2. Compare-and-set with the cutoff in the same statement (0 rows → past the cutoff → `409`):
+     ```sql
+     UPDATE bookings b SET status = 'CANCELLED'
+     FROM   shows s
+     WHERE  b.id = :id AND b.status = 'CONFIRMED'
+       AND  s.id = b.show_id AND s.start_time > now() + :cutoff;
+     ```
+  3. `show_seats` `BOOKED → AVAILABLE`, `booking_id = NULL`. The seats can be sold again.
+  4. `tickets` `ACTIVE → VOID`. If no `ACTIVE` ticket is found (already `USED`), throw `409`: the exception rolls back steps 2–3, so a used ticket is never refunded.
+  5. The `SUCCESS` payment → `REFUND_PENDING`, `updated_at = now()` (the refund worker in §3.4 takes over).
+- **Lock order: payment → booking, everywhere.** The webhook (§3.4) can only find the payment first (it receives an `orderId`), so every transaction that touches both rows locks the payment first. Opposite orders would let the webhook and a cancellation deadlock (each holding one row and waiting for the other); Postgres would abort one with `40P01`. `FOR UPDATE OF p` locks only the payment row (a plain `FOR UPDATE` on the join would lock the booking too). The `PENDING` path runs first and, when it matches 0 rows, keeps no lock, so the `CONFIRMED` path starts holding nothing. A late success webhook for a *second* payment of the same booking locks its own payment and then the booking: neither side holds the booking while waiting, so there is no cycle, and that webhook takes the refund path. Retries are only a safety net: deadlock aborts become `409` through the `PessimisticLockingFailureException` handler, and a failed webhook returns `500`, so the gateway re-sends it.
+- **Cutoff vs check-in:** the cutoff must be at least as long as the check-in window before the show (§3.6, 1 hour), so a ticket that can be cancelled can never have been scanned. Step 4's `USED` check enforces this if the settings ever drift.
+- Two cancellations at once both wait on the payment lock; the loser re-reads `p.status`, finds `REFUND_PENDING`, and gets `409` "already cancelled".
 - `booking_seats` rows are untouched: they keep the record of what was bought and at what price.
 - Endpoint: `POST /api/bookings/{bookingId}/cancel`, not `DELETE`: the booking is never deleted, it stays as `CANCELLED` with its seat ledger. The response is the updated booking.
-- The owner check is part of the compare-and-set (`AND user_id = :userId`). When it updates 0 rows, a follow-up read explains why: someone else's or an unknown booking → `404` (never `403`, which would confirm the booking exists); otherwise `409` naming the current status (already cancelled, expired or paid).
+- The owner check is part of the compare-and-set (`AND user_id = :userId`). When it updates 0 rows, a follow-up read explains why: someone else's or an unknown booking → `404` (never `403`, which would confirm the booking exists); otherwise `409` naming the current status (already cancelled, expired, or a confirmed booking past the cutoff).
 - A `PENDING` booking past `expires_at` that the expiry job has not reached yet can still be cancelled; the seats are released either way.
 - Tested as a real race: cancellation and the expiry job run in parallel on the same expired hold, and exactly one of them changes the booking.
+- Confirmed cancellation is tested for: seats released and sellable again, ticket `VOID` (still returned by the ticket endpoint), payment `REFUND_PENDING`, cutoff `409` with nothing changed, a `USED` ticket rolling back everything, second cancel `409`, someone else's booking `404`, two parallel cancels (exactly one wins), and a cancel racing a late success of a second payment (no deadlock; both payments end `REFUND_PENDING`).
 
 ### 3.6 Gate Check-In (QR Scan)
 Requires the `STAFF` or `ADMIN` role. One atomic statement, so the same QR cannot be used twice even if two gates scan it at once:
