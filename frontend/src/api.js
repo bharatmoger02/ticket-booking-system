@@ -1,6 +1,26 @@
-export async function api(path) {
-  const res = await fetch(path)
-  const body = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(body?.detail ?? 'Could not reach the server')
-  return body
+/** GET by default; POST as JSON when a body is given. */
+export async function api(path, body) {
+  const isAuth = path.startsWith('/api/auth/')
+  const token = isAuth ? null : localStorage.getItem('token')
+
+  const headers = {}
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (body) headers['Content-Type'] = 'application/json'
+
+  const res = await fetch(path, body
+    ? { method: 'POST', headers, body: JSON.stringify(body) }
+    : { headers })
+  const data = await res.json().catch(() => null)
+  if (res.ok) return data
+
+  if (res.status === 401 && !isAuth) {
+    if (token) {                          // expired: forget it and try without
+      localStorage.removeItem('token')
+      return api(path, body)
+    }
+    window.location.href = '/login'       // this request really needs a login
+  }
+
+  const fields = Object.entries(data?.errors ?? {}).map(([name, text]) => `${name} ${text}`)
+  throw new Error(fields.join(', ') || data?.detail || 'Could not reach the server')
 }

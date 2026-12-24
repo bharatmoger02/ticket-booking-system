@@ -1,17 +1,41 @@
-import { BrowserRouter, Link, Route, Routes } from 'react-router'
+import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router'
 import Home from './pages/Home'
+import Login from './pages/Login'
 import Movie from './pages/Movie'
 import Show from './pages/Show'
+
+function Header() {
+  const location = useLocation()           // re-renders on every page change, so it notices a login
+  const navigate = useNavigate()
+  const loggedIn = localStorage.getItem('token') !== null
+  const onLoginPage = ['/login', '/register'].includes(location.pathname)
+
+  function logOut() {
+    localStorage.removeItem('token')
+    navigate('/', { state: { loggedOut: true } })
+  }
+
+  return (
+    <header>
+      <Link to="/">Ticketbook</Link>
+      {loggedIn && <button onClick={logOut}>Log out</button>}
+      {!loggedIn && !onLoginPage &&
+        <Link to="/login" state={{ back: location.pathname + location.search }}>Log in</Link>}
+    </header>
+  )
+}
 
 export default function App() {
   return (
     <BrowserRouter>
-      <header><Link to="/">Ticketbook</Link></header>
+      <Header />
       <main>
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/movies/:movieId" element={<Movie />} />
           <Route path="/shows/:showId" element={<Show />} />
+          <Route path="/login" element={<Login key="login" />} />
+          <Route path="/register" element={<Login key="register" register />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>
