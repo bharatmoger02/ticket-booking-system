@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
+import { Link } from 'react-router'
 
 export default function Home() {
   const [cities, setCities] = useState([])
@@ -43,7 +44,7 @@ export default function Home() {
       <ul className="list">
         {movies?.map(m => (
           <li key={m.id}>
-            <strong>{m.title}</strong>
+            <Link to={`/movies/${m.id}?city=${cityId}`}>{m.title}</Link>
             <div className="muted">
               {m.language}, {m.genre}, {m.certificate}, {m.durationMinutes} min
             </div>
