@@ -1,6 +1,8 @@
 package com.bharat.ticketbook.booking;
 
 import com.bharat.ticketbook.common.error.NotFoundException;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -18,9 +20,10 @@ public class BookingQueryService {
     private final BookingRepository bookingRepository;
     private final BookingSeatRepository bookingSeatRepository;
 
+    private static final int PAGE_SIZE = 20;
     @Transactional(readOnly = true)
-    public List<BookingSummary> myBookings(UUID userId) {
-        return bookingRepository.findSummariesOfUser(userId, PageRequest.of(0, HISTORY_LIMIT));
+    public List<BookingSummary> myBookings(UUID userId, int page) {
+        return bookingRepository.findSummariesOfUser(userId, PageRequest.of(page, PAGE_SIZE));
     }
 
     @Transactional(readOnly = true)

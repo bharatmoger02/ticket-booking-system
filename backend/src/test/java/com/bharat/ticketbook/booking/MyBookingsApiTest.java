@@ -22,6 +22,7 @@ import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -155,5 +156,21 @@ class MyBookingsApiTest {
     @Test
     void bookingsNeedALogin() throws Exception {
         mockMvc.perform(get("/api/bookings")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void olderBookingsAreOnTheNextPage() throws Exception {
+        for (int i = 0; i < 21; i++) {
+            em.persist(new Booking(em.getReference(User.class, alice),
+                    em.getReference(Show.class, showId), Duration.ofMinutes(10)));
+        }
+
+        getAs(alice, "/api/bookings").andExpect(jsonPath("$.length()").value(20));
+        getAs(alice, "/api/bookings?page=1").andExpect(jsonPath("$.length()").value(1));
+    }
+
+    @Test
+    void negativePageIs400() throws Exception {
+        getAs(alice, "/api/bookings?page=-1").andExpect(status().isBadRequest());
     }
 }

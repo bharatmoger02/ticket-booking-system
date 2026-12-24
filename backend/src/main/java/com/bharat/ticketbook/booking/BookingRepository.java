@@ -24,7 +24,7 @@ public interface BookingRepository extends JpaRepository<Booking, UUID> {
         join sh.screen sc
         join sc.venue v
         where b.user.id = :userId
-        order by b.createdAt desc
+        order by b.createdAt desc, b.id desc
         """)
     List<BookingSummary> findSummariesOfUser(@Param("userId") UUID userId, Pageable pageable);
 

@@ -8,6 +8,9 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.UUID;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+
 @RestController
 @RequestMapping("/api/bookings")
 @RequiredArgsConstructor
@@ -17,8 +20,9 @@ public class BookingController {
     private final BookingCancellationService bookingCancellationService;
 
     @GetMapping
-    public List<BookingSummary> myBookings(@AuthenticationPrincipal Jwt jwt) {
-        return bookingQueryService.myBookings(userId(jwt));
+    public List<BookingSummary> myBookings(@AuthenticationPrincipal Jwt jwt,
+                                           @RequestParam(defaultValue = "0") @Min(0) @Max(1000) int page) {
+        return bookingQueryService.myBookings(userId(jwt), page);
     }
 
     @GetMapping("/{bookingId}")
