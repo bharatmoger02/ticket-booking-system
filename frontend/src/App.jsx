@@ -3,6 +3,7 @@ import Home from './pages/Home'
 import Login from './pages/Login'
 import Movie from './pages/Movie'
 import Show from './pages/Show'
+import Booking from './pages/Booking'
 
 function Header() {
   const location = useLocation()           // re-renders on every page change, so it notices a login
@@ -36,6 +37,7 @@ export default function App() {
           <Route path="/shows/:showId" element={<Show />} />
           <Route path="/login" element={<Login key="login" />} />
           <Route path="/register" element={<Login key="register" register />} />
+          <Route path="/bookings/:bookingId" element={<Booking />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>

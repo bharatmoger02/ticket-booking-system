@@ -35,3 +35,4 @@ form label { display: block; margin-bottom: 12px; }
 form input { display: block; width: 100%; }
 .primary { background: var(--accent); color: #fff; border: 0; border-radius: 3px; padding: 8px 16px; cursor: pointer; }
 .primary:disabled { opacity: 0.6; cursor: default; }
+.line { display: flex; justify-content: space-between; }

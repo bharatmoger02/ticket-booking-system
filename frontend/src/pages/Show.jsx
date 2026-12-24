@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { api } from '../api'
 
 const MAX_SEATS = 10   // same limit as the backend
@@ -12,6 +12,10 @@ export default function Show() {
   const [seats, setSeats] = useState([])
   const [selected, setSelected] = useState([])   // showSeatIds
   const [error, setError] = useState('')
+  const navigate = useNavigate()
+  const [holdError, setHoldError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const loggedIn = localStorage.getItem('token') !== null
 
   useEffect(() => {
     api(`/api/shows/${showId}`).then(setShow).catch(e => setError(e.message))
@@ -21,6 +25,21 @@ export default function Show() {
   function toggle(id) {
     if (selected.includes(id)) setSelected(selected.filter(s => s !== id))
     else if (selected.length < MAX_SEATS) setSelected([...selected, id])
+  }
+
+  async function hold() {
+    setHoldError('')
+    setBusy(true)
+    try {
+      const { bookingId } = await api(`/api/shows/${showId}/holds`, { showSeatIds: selected })
+      navigate(`/bookings/${bookingId}`)
+    } catch (e) {
+      // Someone may have been faster: show the seats as they are now
+      setHoldError(e.message)
+      setSelected([])
+      setBusy(false)
+      api(`/api/shows/${showId}/seats`).then(setSeats).catch(() => {})
+    }
   }
 
   if (error) return <p className="error">{error}</p>
@@ -62,6 +81,11 @@ export default function Show() {
           ? 'Select up to 10 seats.'
           : `${chosen.map(s => s.rowLabel + s.seatNumber).join(', ')}. Total ₹${total}`}
       </p>
+      
+      {holdError && <p className="error">{holdError}</p>}
+      {loggedIn
+        ? <button className="primary" disabled={busy || chosen.length === 0} onClick={hold}>Hold seats</button>
+        : <p><Link to="/login" state={{ back: `/shows/${showId}` }}>Log in</Link> to book seats.</p>}
     </>
   )
 }
