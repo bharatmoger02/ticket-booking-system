@@ -1,16 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { api } from '../api'
-
-const when = iso => new Date(iso).toLocaleString('en-IN',
-  { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })
-
-const STATUS = {
-  PENDING: 'Waiting for payment',
-  CONFIRMED: 'Confirmed',
-  EXPIRED: 'Expired',
-  CANCELLED: 'Cancelled',
-}
+import { STATUS, when } from '../format'
 
 export default function Booking() {
   const { bookingId } = useParams()

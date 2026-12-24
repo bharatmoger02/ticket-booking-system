@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { api } from '../api'
+import { statusOf } from '../format'
 
 const MAX_SEATS = 10   // same limit as the backend
 const when = iso => new Date(iso).toLocaleString('en-IN',
@@ -16,6 +17,15 @@ export default function Show() {
   const [holdError, setHoldError] = useState('')
   const [busy, setBusy] = useState(false)
   const loggedIn = localStorage.getItem('token') !== null
+  const [myHolds, setMyHolds] = useState([])
+
+  useEffect(() => {
+    if (!loggedIn) return
+    api('/api/bookings')
+      .then(list => setMyHolds(list.filter(b =>
+        b.showId === Number(showId) && statusOf(b, Date.now()) === 'PENDING')))
+      .catch(() => {})   // only a hint: the seat map works without it
+  }, [showId, loggedIn])
 
   useEffect(() => {
     api(`/api/shows/${showId}`).then(setShow).catch(e => setError(e.message))
@@ -53,7 +63,11 @@ export default function Show() {
     <>
       <h1>{show.movieTitle}</h1>
       <p className="muted">{show.venueName}, {show.screenName}, {when(show.startTime)}</p>
-
+       {myHolds.map(b => (
+        <p key={b.bookingId}>
+          You are holding seats for this show. <Link to={`/bookings/${b.bookingId}`}>Pay or cancel</Link>
+        </p>
+      ))}
       <div className="seatmap">
         <div className="screen">Screen</div>
         {rows.map(([label, rowSeats]) => (
@@ -81,7 +95,7 @@ export default function Show() {
           ? 'Select up to 10 seats.'
           : `${chosen.map(s => s.rowLabel + s.seatNumber).join(', ')}. Total ₹${total}`}
       </p>
-      
+
       {holdError && <p className="error">{holdError}</p>}
       {loggedIn
         ? <button className="primary" disabled={busy || chosen.length === 0} onClick={hold}>Hold seats</button>

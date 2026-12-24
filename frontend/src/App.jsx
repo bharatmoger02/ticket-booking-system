@@ -4,6 +4,7 @@ import Login from './pages/Login'
 import Movie from './pages/Movie'
 import Show from './pages/Show'
 import Booking from './pages/Booking'
+import Bookings from './pages/Bookings'
 
 function Header() {
   const location = useLocation()           // re-renders on every page change, so it notices a login
@@ -19,7 +20,12 @@ function Header() {
   return (
     <header>
       <Link to="/">Ticketbook</Link>
-      {loggedIn && <button onClick={logOut}>Log out</button>}
+       {loggedIn && (
+        <nav>
+          <Link to="/bookings">My bookings</Link>
+          <button onClick={logOut}>Log out</button>
+        </nav>
+      )}
       {!loggedIn && !onLoginPage &&
         <Link to="/login" state={{ back: location.pathname + location.search }}>Log in</Link>}
     </header>
@@ -38,6 +44,7 @@ export default function App() {
           <Route path="/login" element={<Login key="login" />} />
           <Route path="/register" element={<Login key="register" register />} />
           <Route path="/bookings/:bookingId" element={<Booking />} />
+          <Route path="/bookings" element={<Bookings />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>
