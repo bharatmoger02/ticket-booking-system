@@ -376,13 +376,34 @@ A payment that succeeds while the booking is still `PENDING` (even a few seconds
 - Confirmed cancellation is tested for: seats released and sellable again, ticket `VOID` (still returned by the ticket endpoint), payment `REFUND_PENDING`, cutoff `409` with nothing changed, a `USED` ticket rolling back everything, second cancel `409`, someone else's booking `404`, two parallel cancels (exactly one wins), and a cancel racing a late success of a second payment (no deadlock; both payments end `REFUND_PENDING`).
 
 ### 3.6 Gate Check-In (QR Scan)
-Requires the `STAFF` or `ADMIN` role. One atomic statement, so the same QR cannot be used twice even if two gates scan it at once:
+Requires the `STAFF` or `ADMIN` role. One atomic statement decides, so the same QR cannot be used twice even if two gates scan it at once. The time window (from `app.checkin.opens-before`, `PT1H`, before `start_time` until `end_time`) is part of the same statement:
 ```sql
-UPDATE tickets SET status = 'USED', checked_in_at = now()
-WHERE  unique_code = :code AND status = 'ACTIVE'
-RETURNING booking_id;
+UPDATE tickets t SET status = 'USED', checked_in_at = now()
+FROM   bookings b
+JOIN   shows   s  ON s.id  = b.show_id
+JOIN   movies  m  ON m.id  = s.movie_id
+JOIN   screens sc ON sc.id = s.screen_id
+WHERE  t.booking_id  = b.id
+  AND  t.unique_code = :code
+  AND  t.status      = 'ACTIVE'
+  AND  now() >= s.start_time - :opensBefore
+  AND  now() <  s.end_time
+RETURNING t.id, t.booking_id, m.title, sc.name, s.start_time, t.checked_in_at;
 ```
-0 rows → look up the ticket to explain the rejection (`USED` with `checked_in_at`, `VOID`, or unknown code). The handler also rejects scans outside a window around the show (e.g. from 1 hour before `start_time` until `end_time`).
+- **Two gates at once:** the second `UPDATE` waits for the first one's row lock. After the first commits, Postgres re-checks the `WHERE` against the committed row, finds `USED`, and updates 0 rows. A `SELECT` followed by an `UPDATE` would let both gates read `ACTIVE`.
+- **0 rows → explain** with a follow-up read of the ticket and its show. In READ COMMITTED it sees what a winning gate just committed. Postgres `now()` is fixed for the transaction, so the explanation uses the same instant as the decision and can't contradict it.
+- **Responses:**
+  - `200`: `ticketId`, `bookingId`, `movieTitle`, `screenName`, `startTime`, `checkedInAt` and `seats` (e.g. `["A1"]`), which is what the gate screen shows.
+  - `409` ProblemDetail with a machine-readable `reason`:
+    - `ALREADY_USED`, plus `checkedInAt`, so staff can tell a forwarded screenshot from a second scan
+    - `CANCELLED`, so staff can send the customer to the box office
+    - `TOO_EARLY`, plus `opensAt`
+    - `SHOW_ENDED`
+  - `404` for an unknown code. Codes are 192 random bits, so a 404 reveals nothing that could be guessed.
+  - `400` for a blank code.
+- The code is `strip()`ped (scanners may add a newline) and looked up through `uq_tickets_unique_code`.
+- Not done: tying staff to a venue. Any staff account can scan any ticket, and the response shows the movie and screen so a wrong-venue ticket is obvious.
+- Tested: admitted once and then `ALREADY_USED`, 8 gates scanning in parallel (exactly one admitted, 7 `ALREADY_USED`), cancelled, too early (ticket stays `ACTIVE`), show ended, unknown code, blank code, and customers get `403`.
 
 ### 3.7 Invariants Enforced in Application Code
 Some rules span tables or need business logic, so the database cannot enforce them alone. Services must check them, and integration tests should cover each one:
