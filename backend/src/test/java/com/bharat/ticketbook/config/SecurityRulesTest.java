@@ -4,6 +4,7 @@ import com.bharat.ticketbook.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
@@ -67,7 +68,9 @@ class SecurityRulesTest {
 
     @Test
     void staffCanCheckIn() throws Exception {
-        mockMvc.perform(post("/api/check-ins").with(as("STAFF")))
-                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/check-ins").with(as("STAFF"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"code\":\"no-such-code\"}"))
+                .andExpect(status().isNotFound());     // got past security; the code just doesn't exist
     }
 }
