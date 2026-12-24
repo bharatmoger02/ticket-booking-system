@@ -43,6 +43,7 @@ public class SecurityConfig {
                                 "/api/shows/*",
                                 "/api/shows/*/seats").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/webhooks/payment").permitAll()  // checked by gateway signature instead
+                        .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         .requestMatchers("/error").permitAll()
 
                         // §4.3 staff, §4.4 admin

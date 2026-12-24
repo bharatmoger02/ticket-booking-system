@@ -92,4 +92,11 @@ class SecurityRulesTest {
                         .content("{\"code\":\"no-such-code\"}"))
                 .andExpect(status().isNotFound());     // got past security; the code just doesn't exist
     }
+
+    @Test
+    void healthIsPublic() throws Exception {
+        mockMvc.perform(get("/actuator/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"));
+    }
 }
