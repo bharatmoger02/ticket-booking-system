@@ -26,7 +26,7 @@ import java.nio.charset.StandardCharsets;
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ProblemDetailSecurityHandler errors) throws Exception {
         http
                 // No cookies or sessions: every request proves itself with its JWT
                 .csrf(AbstractHttpConfigurer::disable)
@@ -52,7 +52,10 @@ public class SecurityConfig {
                         // §4.2 everything else needs a logged-in user
                         .anyRequest().authenticated())
 
-                .oauth2ResourceServer(o -> o.jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
+                .oauth2ResourceServer(o -> o
+                        .authenticationEntryPoint(errors)
+                        .accessDeniedHandler(errors)
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter())));
 
         return http.build();
     }
