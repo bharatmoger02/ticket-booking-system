@@ -44,6 +44,7 @@ public class SecurityConfig {
                                 "/api/shows/*/seats").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/webhooks/payment").permitAll()  // checked by gateway signature instead
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .requestMatchers("/error").permitAll()
 
                         // §4.3 staff, §4.4 admin
