@@ -37,3 +37,5 @@ form input { display: block; width: 100%; }
 .primary:disabled { opacity: 0.6; cursor: default; }
 .line { display: flex; justify-content: space-between; }
 nav { display: flex; align-items: center; gap: 16px; }
+.ticket { margin: 24px 0; }
+.actions { display: flex; gap: 12px; }

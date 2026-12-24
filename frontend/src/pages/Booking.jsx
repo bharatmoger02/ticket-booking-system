@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { api } from '../api'
 import { STATUS, when } from '../format'
+import { QRCodeSVG } from 'qrcode.react'
 
 export default function Booking() {
   const { bookingId } = useParams()
@@ -17,6 +18,29 @@ export default function Booking() {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
+
+  const [ticket, setTicket] = useState(null)
+  const [paying, setPaying] = useState(false)
+  const confirmed = data?.booking.status === 'CONFIRMED'
+
+  useEffect(() => {
+    if (!confirmed) return
+    api(`/api/bookings/${bookingId}/ticket`).then(setTicket).catch(e => setError(e.message))
+  }, [bookingId, confirmed])
+
+  async function pay() {
+    setError('')
+    setPaying(true)
+    try {
+      const order = await api(`/api/bookings/${bookingId}/payments`, {})
+      // Development only: a real payment company's checkout would open here
+      await api('/api/dev/pay', { orderId: order.gatewayOrderId, amount: order.amount })
+      setData(await api(`/api/bookings/${bookingId}`))
+    } catch (e) {
+      setError(e.message)
+    }
+    setPaying(false)
+  }
 
   async function cancel() {
     if (!window.confirm('Cancel this booking?')) return
@@ -36,7 +60,7 @@ export default function Booking() {
   // The server marks it EXPIRED up to 30 seconds late, so the page also checks the time itself
   const status = booking.status === 'PENDING' && secondsLeft === 0 ? 'EXPIRED' : booking.status
 
-  return (
+ return (
     <>
       <h1>{booking.movieTitle}</h1>
       <p className="muted">{booking.venueName}, {when(booking.showStartTime)}</p>
@@ -45,6 +69,17 @@ export default function Booking() {
       {status === 'PENDING' && <p>Your seats are held for {timeLeft}.</p>}
       {status === 'EXPIRED' &&
         <p>Your seats were released. <Link to={`/shows/${booking.showId}`}>Choose seats again</Link></p>}
+
+      {confirmed && ticket && (
+        <div className="ticket">
+          <QRCodeSVG value={ticket.code} size={160} />
+          <p className="muted">
+            {ticket.status === 'USED'
+              ? `Checked in at ${when(ticket.checkedInAt)}`
+              : 'Show this code at the entrance.'}
+          </p>
+        </div>
+      )}
 
       <ul className="list">
         {seats.map(s => (
@@ -57,8 +92,12 @@ export default function Booking() {
       </ul>
 
       {error && <p className="error">{error}</p>}
-      {(status === 'PENDING' || status === 'CONFIRMED') &&
-        <button onClick={cancel}>Cancel booking</button>}
+      <div className="actions">
+        {status === 'PENDING' &&
+          <button className="primary" disabled={paying} onClick={pay}>Pay ₹{booking.totalAmount}</button>}
+        {(status === 'PENDING' || (confirmed && ticket?.status !== 'USED')) &&
+          <button disabled={paying} onClick={cancel}>Cancel booking</button>}
+      </div>
     </>
   )
 }
