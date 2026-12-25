@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { when } from '../format'
+import { Link } from 'react-router'
 
 const CERTIFICATES = ['U', 'UA', 'UA 7+', 'UA 13+', 'UA 16+', 'A', 'S']
 
@@ -18,6 +19,7 @@ export default function Admin() {
 
   return (
     <>
+      <p><Link to="/admin/cinemas">Add a city, venue or screen</Link></p>
       <ShowForm movies={movies} screens={screens} />
       <hr />
       <MovieForm onAdded={movie => setMovies(old => [...old, movie])} />

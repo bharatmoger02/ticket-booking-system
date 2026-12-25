@@ -41,3 +41,5 @@ nav { display: flex; align-items: center; gap: 16px; }
 .actions { display: flex; gap: 12px; }
 form select { display: block; width: 100%; }
 hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
+.group { display: flex; gap: 12px; }
+.group label { flex: 1; }

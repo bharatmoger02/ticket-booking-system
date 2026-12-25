@@ -8,6 +8,7 @@ import Bookings from './pages/Bookings'
 import CheckIn from './pages/CheckIn'
 import { currentRole } from './api'
 import Admin from './pages/Admin'
+import Cinemas from './pages/Cinemas'
 
 function Header() {
   const location = useLocation()           // re-renders on every page change, so it notices a login
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="/bookings" element={<Bookings />} />
           <Route path="/check-in" element={<CheckIn />} />
           <Route path="/admin" element={<Admin />} />
+          <Route path="/admin/cinemas" element={<Cinemas />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>
