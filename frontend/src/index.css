@@ -39,3 +39,5 @@ form input { display: block; width: 100%; }
 nav { display: flex; align-items: center; gap: 16px; }
 .ticket { margin: 24px 0; }
 .actions { display: flex; gap: 12px; }
+form select { display: block; width: 100%; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 32px 0; }
