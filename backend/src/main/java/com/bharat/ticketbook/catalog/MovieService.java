@@ -4,6 +4,8 @@ import com.bharat.ticketbook.common.error.NotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.Sort;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -35,6 +37,11 @@ public class MovieService {
         movie.setReleaseDate(r.releaseDate());
         movieRepository.flush();
         return MovieResponse.from(movie);
+    }
+
+    @Transactional(readOnly = true)
+    public List<MovieResponse> list() {
+        return movieRepository.findAll(Sort.by("title")).stream().map(MovieResponse::from).toList();
     }
 
     private Movie find(Long id) {

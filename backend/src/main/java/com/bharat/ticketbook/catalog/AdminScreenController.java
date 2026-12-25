@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/admin/screens")
@@ -29,5 +30,10 @@ public class AdminScreenController {
     public SeatLayoutResponse createSeatLayout(@PathVariable Long screenId,
                                                @Valid @RequestBody SeatLayoutRequest request) {
         return seatLayoutService.create(screenId, request);
+    }
+
+    @GetMapping
+    public List<ScreenListItem> list() {
+        return screenService.list();
     }
 }

@@ -7,6 +7,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Objects;
+import org.springframework.data.domain.Sort;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
@@ -22,6 +24,11 @@ public class VenueService {
 
         Venue venue = venueRepository.saveAndFlush(new Venue(request.name(), request.address(), city));
         return VenueResponse.from(venue);
+    }
+
+    @Transactional(readOnly = true)
+    public List<VenueResponse> list() {
+        return venueRepository.findAll(Sort.by("name")).stream().map(VenueResponse::from).toList();
     }
 
     @Transactional

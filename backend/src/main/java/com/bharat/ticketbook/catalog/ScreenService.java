@@ -5,8 +5,12 @@ import com.bharat.ticketbook.common.error.NotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
 import java.util.Objects;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -16,6 +20,7 @@ public class ScreenService {
 
     private final ScreenRepository screenRepository;
     private final VenueRepository venueRepository;
+    private final SeatRepository seatRepository;
 
     @Transactional
     public ScreenResponse create(ScreenRequest request) {
@@ -40,6 +45,19 @@ public class ScreenService {
         screen.setCleaningBufferMinutes(bufferOrDefault(request));
         screenRepository.flush();
         return ScreenResponse.from(screen);
+    }
+
+     @Transactional(readOnly = true)
+    public List<ScreenListItem> list() {
+        Map<Long, Set<SeatType>> typesByScreen = seatRepository.findSeatTypesOfAllScreens().stream()
+                .collect(Collectors.groupingBy(ScreenSeatType::screenId,
+                        Collectors.mapping(ScreenSeatType::seatType, Collectors.toCollection(TreeSet::new))));
+
+        return screenRepository.findAllWithVenueAndCity().stream()
+                .map(s -> new ScreenListItem(s.getId(), s.getName(), s.getCleaningBufferMinutes(),
+                        s.getVenue().getId(), s.getVenue().getName(), s.getVenue().getCity().getName(),
+                        typesByScreen.getOrDefault(s.getId(), Set.of())))
+                .toList();
     }
 
     private static int bufferOrDefault(ScreenRequest request) {
