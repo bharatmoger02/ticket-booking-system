@@ -1,0 +1,4 @@
+target
+.env
+**/application-local.properties
+**/application-test-local.properties

@@ -8,9 +8,9 @@ import org.springframework.web.bind.annotation.*;
 import java.math.BigDecimal;
 import java.util.UUID;
 
-/** Plays the payment company during development: "the customer paid this order". Never active in production. */
+/** Plays the payment company: "the customer paid this order". Only for development and the public demo. */
 @RestController
-@Profile("local")
+@Profile({"local", "demo"})
 @RequiredArgsConstructor
 public class FakeCheckoutController {
 
