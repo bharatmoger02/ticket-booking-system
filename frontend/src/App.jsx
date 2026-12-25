@@ -5,6 +5,8 @@ import Movie from './pages/Movie'
 import Show from './pages/Show'
 import Booking from './pages/Booking'
 import Bookings from './pages/Bookings'
+import CheckIn from './pages/CheckIn'
+import { currentRole } from './api'
 
 function Header() {
   const location = useLocation()           // re-renders on every page change, so it notices a login
@@ -22,6 +24,7 @@ function Header() {
       <Link to="/">Ticketbook</Link>
        {loggedIn && (
         <nav>
+          {['STAFF', 'ADMIN'].includes(currentRole()) && <Link to="/check-in">Check in</Link>}
           <Link to="/bookings">My bookings</Link>
           <button onClick={logOut}>Log out</button>
         </nav>
@@ -45,6 +48,7 @@ export default function App() {
           <Route path="/register" element={<Login key="register" register />} />
           <Route path="/bookings/:bookingId" element={<Booking />} />
           <Route path="/bookings" element={<Bookings />} />
+          <Route path="/check-in" element={<CheckIn />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>
