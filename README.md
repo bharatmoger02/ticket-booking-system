@@ -1,5 +1,6 @@
 # Ticketbook
 
+![Tests](https://github.com/bharatmoger02/ticket-booking-system/actions/workflows/tests.yml/badge.svg)
 A cinema ticket booking app. Customers pick seats, pay and get a QR ticket. Staff check tickets at the entrance. Admins manage cities, venues, movies and shows.
 
 The main goal is correctness when many people book at once: a seat can never be sold twice.
