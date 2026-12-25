@@ -101,7 +101,7 @@ ShowPricing (`@Table(name = "show_pricing")`)
 - price (BigDecimal, NOT NULL)
 - show_id (FK → `shows.id`, NOT NULL)
 - unique constraints: `UNIQUE(show_id, seat_type)`
-- check constraints: `CHECK (price >= 0)`
+- check constraints: `CHECK (price >= 0)`. The API is stricter: `ShowRequest` requires at least `0.01`, because `payments.amount` must be above 0 and a booking of only free seats could never be paid or confirmed (§3.7)
 - relationships: many ShowPricings → one Show
 *(Why: `SeatType` is an enum and cannot hold rates. `ShowPricing` defines the per-show price for each seat tier—allowing morning shows to cost less than weekend evening shows—and serves as the source copied into `ShowSeat.price` when generating show inventory.)*
 
@@ -112,7 +112,7 @@ ShowSeat (`@Table(name = "show_seats")`)
 - *(No `@Version` column: seat holds use an atomic conditional `UPDATE ... WHERE status = 'AVAILABLE'` — see §3.2 — so per-row optimistic versioning adds nothing.)*
 - show_id (FK → `shows.id`, NOT NULL)
 - seat_id (FK → `seats.id`, NOT NULL)
-- booking_id (FK → `bookings.id`, nullable — non-null if and only if `status` is `HELD` or `BOOKED`)
+- booking_id (FK → `bookings.id`, nullable — non-null if and only if `status` is `HELD` or `BOOKED`; the foreign key `fk_show_seats_booking` was added in V8, because V4 announced it but never created it)
 - unique constraints: `UNIQUE(show_id, seat_id)`
 - check constraints:
   - `CHECK (price >= 0)`
@@ -171,7 +171,7 @@ Payment (`@Table(name = "payments")`)
 
 Ticket (`@Table(name = "tickets")`)
 - id (UUID, Primary Key)
-- uniqueCode (String, UNIQUE NOT NULL — 256-bit cryptographically random URL-safe token from `SecureRandom`, Base64URL-encoded; never sequential. Validated at the gate by DB lookup. An HMAC-signed payload was rejected for now because it only pays off for offline scanning, which is out of scope.)
+- uniqueCode (String, UNIQUE NOT NULL — 192-bit cryptographically random URL-safe token (24 bytes) from `SecureRandom`, Base64URL-encoded; never sequential. Validated at the gate by DB lookup. An HMAC-signed payload was rejected for now because it only pays off for offline scanning, which is out of scope.)
 - status (Enum: TicketStatus, NOT NULL)
 - issuedAt (Instant / TIMESTAMPTZ, NOT NULL)
 - checkedInAt (Instant / TIMESTAMPTZ, nullable — set upon venue entry scan)
@@ -281,6 +281,7 @@ WHERE  booking_id = :id AND status = 'HELD';
 - Implementation notes:
   - The gateway sits behind a `PaymentGateway` interface (`createOrder(amount, receipt)` → order id, amount, currency); the booking id is passed as the receipt. For now `FakePaymentGateway` makes up `order_…` ids; a real gateway (Razorpay, Stripe) replaces it without touching `PaymentService`.
   - The fake gateway runs in memory, so it is called inside the `@Transactional` method. A real gateway is a slow network call: then read the booking, call the gateway **outside** any transaction, and insert the `payments` row afterwards, so no database connection is held during the HTTP call. The order must exist first because `gateway_order_id` is `NOT NULL`.
+  - **Simulated checkout:** `POST /api/dev/pay` (`FakeCheckoutController`) plays the customer paying, by passing a `payment.success` event straight to `PaymentWebhookService`. It skips the signature check, so it is `@Profile("local")` and does not exist in any other profile. It never sends `refund.processed`, so locally a refunded payment stays `REFUND_PENDING`.
 
 **Webhook handling** (`POST /api/webhooks/payment`) — gateways retry and may deliver the same event more than once, so the handler must be idempotent:
 1. Verify the gateway signature, otherwise `401`.
@@ -290,7 +291,7 @@ WHERE  booking_id = :id AND status = 'HELD';
    - **Success event:** act if the payment is `INITIATED` **or `FAILED`**. A `FAILED` payment can still succeed: UPI and net-banking often time out first, and then the bank settles and the gateway sends a late success for the same `gateway_order_id`. Ignoring that would keep the customer's money without confirming or refunding. If the payment is already `SUCCESS`, `REFUND_PENDING` or `REFUNDED` → duplicate delivery → return `200` and do nothing. The `UNIQUE(gateway_payment_id)` and the one-`SUCCESS`-per-booking partial unique index are the database backstop if this check is ever bypassed.
 4. Failure event → `payments.status = 'FAILED'`, return `200`. The booking stays `PENDING` until it expires or the user retries.
 5. Success event (payment was `INITIATED` or `FAILED`) → store `gateway_payment_id` and `method`, then check that the reported amount equals `payments.amount`:
-   - **Mismatch:** do **not** confirm the booking. Set `payments.status = 'REFUND_PENDING'` and `payments.review_reason = 'AMOUNT_MISMATCH'`, commit, return `200`. The refund worker returns the amount the gateway actually captured, and the booking stays `PENDING` until the user pays correctly or it expires. Admins see these rows through `GET /api/admin/payments`.
+   - **Mismatch:** do **not** confirm the booking. Set `payments.status = 'REFUND_PENDING'` and `payments.review_reason = 'AMOUNT_MISMATCH'`, commit, return `200`. The refund worker returns the amount the gateway actually captured, and the booking stays `PENDING` until the user pays correctly or it expires. An admin endpoint to list these rows is planned but not built (§4.4).
    - **Match:** attempt the compare-and-set:
      ```sql
      UPDATE bookings SET status = 'CONFIRMED'
@@ -411,6 +412,7 @@ Some rules span tables or need business logic, so the database cannot enforce th
 - `booking_seats.seat_id` belongs to the screen of `bookings.show_id`.
 - At show creation, a `show_pricing` row exists for **every** `seat_type` present on that screen; otherwise reject the show. Show creation inserts the show, its pricing, and all its `show_seats` in **one transaction**.
 - `payments.amount` equals `bookings.total_amount` when the payment is created.
+- Every seat price is at least `0.01`, so every booking total can be paid (`CHECK (amount > 0)` on `payments`).
 - `tickets` are created only when a booking moves to `CONFIRMED` (§3.4).
 - Optional string fields (`users.phone`, `movies.poster_url`) are trimmed, and blank values are converted to `NULL` before saving. Emails are trimmed before saving; uniqueness is case-insensitive through `LOWER(email)`.
 - Every status change follows the allowed transitions:
@@ -433,6 +435,13 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 - `GET /api/movies/{movieId}/shows` groups shows by venue (ordered by venue name, then start time) and uses `idx_shows_movie_start`.
 - Integration tests assert the number of SQL statements for these endpoints, so an N+1 regression fails the build.
 
+**Errors:** every error the API raises has the same `application/problem+json` body (`title`, `status`, `detail`), except the payment webhook, whose `400` and `401` are empty because only the gateway reads them.
+- `GlobalExceptionHandler` covers errors raised in controllers and services. Failed validation of a request body also carries `errors`, a map of field name to message.
+- `401` and `403` are decided in the security filters, before a request reaches the controllers, so that handler never sees them. `ProblemDetailSecurityHandler` writes their body instead. It calls Spring's bearer-token handlers first, which set the status and the `WWW-Authenticate` header.
+- The `401` text is the same for a missing, forged and expired token.
+
+**Paging:** `GET /api/bookings?page=0` returns 20 bookings per page, newest first (`page` 0–1000, otherwise `400`). The response is a plain list: a page with fewer than 20 entries is the last one. The order is `created_at DESC, id DESC`, so bookings with the same time cannot swap places between pages. The admin lists are not paged, because a catalog stays small.
+
 **Ticket response** (`GET /api/bookings/{bookingId}/ticket`):
 - Returns `ticketId`, `code` (the QR payload, §3.6), `status`, `issuedAt`, `checkedInAt` (null until scanned) and the same `booking` object as `GET /api/bookings/{bookingId}` (summary + seats), so the ticket screen needs one call.
 - Someone else's or an unknown booking → `404` (the owner check runs first, by reusing `BookingQueryService.myBooking`). A booking without a ticket (`PENDING`, `EXPIRED`, or cancelled before payment) → `404` naming the booking's status.
@@ -453,13 +462,15 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 | GET | `/api/shows/{showId}` | Show details (movie, screen, venue, times) | — |
 | GET | `/api/shows/{showId}/seats` | Seat map: `show_seats` with row, number, type, price, status | — |
 | POST | `/api/webhooks/payment` | Payment gateway callbacks (success, failure, refund). Authenticated by gateway signature, not JWT | §3.4 |
+| GET | `/actuator/health` | `UP` when the app and its database work | — |
+| GET | `/swagger-ui.html`, `/v3/api-docs` | API docs, as a page and as OpenAPI JSON | — |
 
 ### 4.2 Customer (`CUSTOMER` role, own resources only)
 | Method | Path | Purpose | Ref |
 |---|---|---|---|
 | GET | `/api/users/me` | Own profile | — |
 | POST | `/api/shows/{showId}/holds` | Hold seats and create a `PENDING` booking. Body: `{ "showSeatIds": [..] }` | §3.2 |
-| GET | `/api/bookings` | Own booking history | — |
+| GET | `/api/bookings?page=` | Own booking history, 20 per page | §4 |
 | GET | `/api/bookings/{bookingId}` | Booking details, seats, status, `expires_at` | — |
 | POST | `/api/bookings/{bookingId}/payments` | Create a gateway order for a `PENDING` booking | §3.4 |
 | POST | `/api/bookings/{bookingId}/cancel` | Cancel a `PENDING` or `CONFIRMED` booking | §3.5 |
@@ -474,9 +485,51 @@ Conventions: JSON over HTTPS, JWT bearer auth, path variables named after their 
 | Method | Path | Purpose | Ref |
 |---|---|---|---|
 | POST / PUT | `/api/admin/cities`, `/api/admin/cities/{cityId}` | Manage cities | — |
-| POST / PUT | `/api/admin/venues`, `/api/admin/venues/{venueId}` | Manage venues | — |
-| POST / PUT | `/api/admin/screens`, `/api/admin/screens/{screenId}` | Manage screens (including `cleaning_buffer_minutes`) | — |
+| GET / POST / PUT | `/api/admin/venues`, `/api/admin/venues/{venueId}` | List and manage venues | — |
+| GET / POST / PUT | `/api/admin/screens`, `/api/admin/screens/{screenId}` | List and manage screens (including `cleaning_buffer_minutes`). The list adds venue, city and `seatTypes`, which tells the show form which prices to ask for; empty means no seat layout yet. Two queries, however many screens | — |
 | POST | `/api/admin/screens/{screenId}/seats` | Bulk-create a screen's seat layout | — |
-| POST / PUT | `/api/admin/movies`, `/api/admin/movies/{movieId}` | Manage movies | — |
+| GET / POST / PUT | `/api/admin/movies`, `/api/admin/movies/{movieId}` | List and manage movies | — |
 | POST | `/api/admin/shows` | Schedule a show with its `show_pricing`. Generates `show_seats` in one transaction; overlap → `409` | §3.1, §3.7 |
-| GET | `/api/admin/payments?status=REFUND_PENDING&reviewReason=AMOUNT_MISMATCH` | Monitor stuck refunds and payments flagged for review (both filters optional) | §3.4 |
+
+`GET` lists every row; `PUT` needs the id.
+
+**Planned, not built:** `GET /api/admin/payments?status=REFUND_PENDING&reviewReason=AMOUNT_MISMATCH` to monitor stuck refunds and payments flagged for review (both filters optional, §3.4). Until then these rows are only visible in the database.
+
+### 4.5 Local development only (`local` profile)
+| Method | Path | Purpose | Ref |
+|---|---|---|---|
+| POST | `/api/dev/pay` | Simulates a successful payment. Needs a login. Body: `{ "orderId": "...", "amount": 250.00 }` | §3.4 |
+
+---
+
+## 5. Frontend
+
+React with Vite and React Router, in `frontend/`. In development, Vite forwards `/api` to `localhost:8080`, so the browser sees one origin and the backend needs no CORS setup.
+
+| Path | Page | Who |
+|---|---|---|
+| `/` | Choose a city, see its movies | Everyone |
+| `/movies/:movieId?city=` | Show times by date | Everyone |
+| `/shows/:showId` | Seat map; holding seats needs a login | Everyone |
+| `/login`, `/register` | Log in, create an account | Everyone |
+| `/bookings`, `/bookings/:bookingId` | Own bookings; countdown, pay, QR ticket, cancel | Logged in |
+| `/check-in` | Check tickets at the entrance | Staff, admin |
+| `/admin` | Add movies, schedule shows | Admin |
+| `/admin/cinemas` | Add cities, venues, screens and seat layouts | Admin |
+
+- **All requests go through `src/api.js`.** It adds the token and turns error bodies into messages. On a `401` it drops the stored token and tries once more without it, so public pages keep working after the token expires; if the request really needs a login, it opens the login page.
+- **The role is read from the token only to choose which links to show.** Permission is always decided by the backend.
+- The token is kept in `localStorage`, so a login survives a page reload. The trade-off is that any script running on the page could read it. Tokens last 1 hour (`app.jwt.ttl`), which limits the damage.
+- **Times** are always shown in `Asia/Kolkata`, and the show form sends times with `+05:30`, whatever the computer's own time zone is.
+- **Seat map:** a seat held by someone else and one held by you look the same, because the seat map is public and does not say whose seat it is. The page therefore looks up the user's own bookings and links to any active hold for that show.
+- **Expired holds:** the server marks them up to about 30 seconds late (§3.3), so the pages also compare `expiresAt` with the current time.
+- The admin pages only add things. Editing works through the API.
+
+---
+
+## 6. Tests
+
+- Integration tests run the whole app against a real PostgreSQL, because the guarantees in §3 come from its locks and constraints.
+- PostgreSQL starts in Docker (Testcontainers) unless `app.test.docker=false`, set in the git-ignored `application-test-local.properties`, points the tests at a local database. That database must be used for nothing else: the tests empty it.
+- All integration tests share one `@IntegrationTest` setup, so Spring can reuse a started app across test classes.
+- GitHub Actions (`.github/workflows/tests.yml`) runs the backend tests, and the frontend lint and build, on every push to `main` and every pull request.
